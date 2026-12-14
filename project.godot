@@ -1,0 +1,11 @@
+config_version=5
+[application]
+config/name="SWF Player Lab"
+run/main_scene="res://demo.tscn"
+[display]
+window/size/viewport_width=1000
+window/size/viewport_height=660
+window/stretch/mode="canvas_items"
+window/stretch/aspect="keep"
+[rendering]
+renderer/rendering_method="gl_compatibility"

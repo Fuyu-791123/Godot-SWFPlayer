@@ -1,0 +1,163 @@
+class_name SWFPlayer
+extends Node2D
+## Timeline player for trusted, script-free vector SWFs. Public frame numbers start at 1.
+signal movie_loaded
+signal frame_changed(frame:int)
+signal animation_finished
+signal animation_looped
+signal playback_error(message:String)
+
+const Movie=preload("movie.gd")
+@export var loop:=true
+@export_range(0.1,4.0,0.1) var speed_scale:=1.0
+var current_frame:int:
+	get:return _current
+var total_frames:int:
+	get:return _movie.frames.size() if _movie!=null else 0
+var frame_rate:float:
+	get:return _movie.fps if _movie!=null else 0.0
+var stage_rect:Rect2:
+	get:return _movie.stage if _movie!=null else Rect2()
+var last_error:=""
+var _movie:Movie
+var _current:=0
+var _playing:=false
+var _start:=1
+var _end:=0
+var _fraction:=0.0
+var _layers:Array[MeshInstance2D]=[]
+
+func _error(message:String)->bool:
+	last_error=message
+	playback_error.emit(message)
+	return false
+
+## Replaces the current movie only after decoding and drawing its first frame.
+func load_movie(path:String)->bool:
+	var next:=Movie.new()
+	if not next.read_file(path):return _error(next.problem)
+	var list:=next.draw_list(0)
+	if not next.problem.is_empty():return _error(next.problem)
+	_movie=next
+	_start=1
+	_end=total_frames
+	_fraction=0
+	_playing=false
+	_current=1
+	last_error=""
+	_show_layers(list)
+	movie_loaded.emit()
+	frame_changed.emit(1)
+	return true
+
+func unload_movie():
+	_movie=null
+	_playing=false
+	_current=0
+	_end=0
+	_start=1
+	_fraction=0
+	for layer in _layers:
+		remove_child(layer)
+		layer.queue_free()
+	_layers.clear()
+
+func get_labels()->Dictionary:
+	return _movie.labels.duplicate() if _movie!=null else {}
+
+func is_playing()->bool:
+	return _playing
+
+func play()->bool:
+	if _movie==null:return _error("Load a movie first")
+	if not _playing and _current==_end and _fraction>=1.0:
+		return _seek(_start,true,_start,_end)
+	_playing=true
+	return true
+
+func pause():
+	_playing=false
+
+func stop()->bool:
+	return goto_and_stop(1)
+
+func goto_and_play(frame:int)->bool:
+	return _seek(frame,true,1,total_frames)
+
+func goto_and_stop(frame:int)->bool:
+	return _seek(frame,false,1,total_frames)
+
+## Play from a label to just before the next one. Set segment=false to play to the end.
+func play_label(label:String,segment:=true)->bool:
+	if _movie==null or not _movie.labels.has(label):return _error("Unknown frame label: "+label)
+	var first:int=_movie.labels[label]
+	var last:=total_frames
+	if segment:
+		for start in _movie.labels.values():
+			if start>first:last=mini(last,start-1)
+	return _seek(first,true,first,last)
+
+func _seek(frame:int,resume:bool,first:int,last:int)->bool:
+	if frame<1 or frame>total_frames:return _error("Frame out of range: %d"%frame)
+	var list:=_movie.draw_list(frame-1)
+	if not _movie.problem.is_empty():return _error(_movie.problem)
+	last_error=""
+	_start=first
+	_end=last
+	_playing=resume
+	_fraction=0
+	_show_layers(list)
+	var changed:=_current!=frame
+	_current=frame
+	if changed:frame_changed.emit(frame)
+	return true
+
+func _process(delta:float):
+	advance(delta)
+
+## For deterministic stepping disable automatic processing with set_process(false).
+func advance(seconds:float):
+	if not _playing or seconds<=0 or speed_scale<=0 or not is_finite(seconds*speed_scale):return
+	var time:=_fraction+seconds*frame_rate*speed_scale
+	var steps:=floori(time+0.00000001)
+	_fraction=maxf(0,time-steps)
+	if steps==0:return
+	var target:=_current+steps
+	var wrapped:=target>_end
+	var finished:=wrapped and not loop
+	if wrapped:
+		if finished:target=_end
+		else:target=_start+posmod(target-_start,_end-_start+1)
+	var changed:=_current!=target
+	if changed:
+		var list:=_movie.draw_list(target-1)
+		if not _movie.problem.is_empty():
+			pause()
+			_error(_movie.problem)
+			return
+		_show_layers(list)
+		_current=target
+	if finished:
+		_playing=false
+		_fraction=1.0
+	if changed:frame_changed.emit(target)
+	if finished:animation_finished.emit()
+	elif wrapped:animation_looped.emit()
+
+func _show_layers(list:Array):
+	for i in list.size():
+		if i==_layers.size():
+			var node:=MeshInstance2D.new()
+			add_child(node)
+			_layers.append(node)
+		var layer:=_layers[i]
+		var part:Array=list[i]
+		layer.mesh=part[0]
+		layer.material=part[1]
+		layer.self_modulate=part[2]
+		layer.transform=part[3]
+		layer.visible=true
+	for i in range(list.size(),_layers.size()):
+		_layers[i].visible=false
+		_layers[i].mesh=null
+		_layers[i].material=null

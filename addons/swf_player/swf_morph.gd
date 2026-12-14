@@ -1,0 +1,103 @@
+extends "swf_vector.gd"
+## DefineMorphShape (46), solid fills. Start edges own both sides' style indices.
+var _start:Array=[]
+var _finish:Array=[]
+var _line_count:=0
+
+func _path(first:bool)->Array:
+	var result:=[]
+	var pen:=Vector2.ZERO
+	var left:=-1
+	var right:=-1
+	var nf:=bits(4)
+	var nl:=bits(4)
+	while not invalid and bit<limit:
+		if not bits(1):
+			var flags:=bits(5)
+			if not flags:return [] if invalid else result
+			if flags&16 or (not first and flags&14):return []
+			if flags&1:
+				var width:=bits(5)
+				pen=Vector2(bits(width,true),bits(width,true))
+			if flags&2:left=bits(nf)-1
+			if flags&4:right=bits(nf)-1
+			if left>=styles.size() or right>=styles.size():return []
+			if flags&8 and bits(nl)>_line_count:return []
+			continue
+		var straight:=bits(1)
+		var n:=bits(4)+2
+		var from:=pen
+		var control:Vector2
+		if straight:
+			if bits(1):pen+=Vector2(bits(n,true),bits(n,true))
+			elif bits(1):pen.y+=bits(n,true)
+			else:pen.x+=bits(n,true)
+			control=(from+pen)*0.5
+		else:
+			control=pen+Vector2(bits(n,true),bits(n,true))
+			pen=control+Vector2(bits(n,true),bits(n,true))
+		if result.size()>=MAX_EDGES:return []
+		result.append([from,control,pen,left,right])
+	return []
+
+func read_morph(bytes:PackedByteArray,pos:int,end:int)->bool:
+	_start.clear()
+	_finish.clear()
+	styles.clear()
+	invalid=false
+	if pos<0 or end>bytes.size() or pos+8>end:return false
+	raw=bytes
+	bit=(pos+2)*8
+	limit=end*8
+	for i in 2:
+		var n:=bits(5)
+		bit+=n*4
+		_align()
+	var offset:=bit>>3
+	if invalid or offset+4>end:return false
+	var second:=offset+4+raw.decode_u32(offset)
+	if second>=end:return false
+	limit=second*8
+	bit+=32
+	rgba=true
+	var count:=bits(8)
+	if count==0 or count==255:return false
+	for i in count:
+		if bits(8)!=0:return false
+		var a:=_color()
+		var b:=_color()
+		styles.append({"kind":0,"a":a,"b":b,"edges":[]})
+	_line_count=bits(8)
+	if _line_count==255:return false
+	for i in _line_count:
+		# Zero width alone can still mean a visible hairline.
+		bit+=32
+		var a:=_color()
+		var b:=_color()
+		if a.a>0 or b.a>0:return false
+	var start:=_path(true)
+	_align()
+	if invalid or start.is_empty() or bit!=limit:return false
+	limit=end*8
+	var finish:=_path(false)
+	_align()
+	if invalid or finish.size()!=start.size() or bit!=limit:return false
+	_start=start
+	_finish=finish
+	return true
+
+func pose(ratio:int)->Array:
+	if _start.is_empty() or ratio<0 or ratio>65535:return []
+	var weight:=ratio/65535.0
+	edge_count=0
+	work=0
+	invalid=false
+	for style in styles:
+		style.edges.clear()
+		style.color=style.a.lerp(style.b,weight)
+	for i in _start.size():
+		var a:Array=_start[i]
+		var b:Array=_finish[i]
+		_curve(a[0].lerp(b[0],weight),a[1].lerp(b[1],weight),a[2].lerp(b[2],weight),a[3],a[4],0)
+		if invalid:return []
+	return _meshes()
