@@ -1,5 +1,8 @@
 extends "swf_bits.gd"
 ## Script-free SWF timeline. A snapshot per ShowFrame makes seeking deterministic.
+const Effects=preload("effects.gd")
+var effects:=Effects.new()
+var overrides:={}
 const Shape=preload("swf_vector.gd")
 const Morph=preload("swf_morph.gd")
 const BYTE_LIMIT=16*1024*1024
@@ -13,6 +16,7 @@ var _symbols:Dictionary={}
 var _poses:Dictionary={}
 var _entries:=0
 var _visits:=0
+var _parts:=0
 
 func _fail(message:String)->bool:
 	problem=message
@@ -42,6 +46,8 @@ func read_file(path:String)->bool:
 	fps=raw.decode_u16(pos)/256.0
 	if fps<=0:return _fail("Invalid frame rate")
 	if not _timeline(pos+4,length,raw.decode_u16(pos+2),frames,true):return false
+	for id in overrides:
+		if not _symbols.has(id):return _fail("Unknown replacement symbol")
 	for clip in _symbols.values():
 		if clip is Array and not _valid(clip):return false
 	return _valid(frames)
@@ -78,11 +84,14 @@ func _timeline(pos:int,end:int,count:int,rows:Array,root:bool)->bool:
 				var row:=[]
 				for depth in depths:row.append(display[depth])
 				rows.append(row)
-			2,22,32,83,46,39:
+			2,22,32,83,46,39,84:
 				if not root or size<4:return _fail("Invalid definition")
 				var id:=raw.decode_u16(pos)
 				if id==0 or _symbols.has(id):return _fail("Duplicate or invalid character")
-				if tag==39:
+				if overrides.has(id):
+					_symbols[id]={"parts":[]}
+				elif tag==84:return _fail("DefineMorphShape2 needs a texture override")
+				elif tag==39:
 					var clip:=[]
 					if not _timeline(pos+4,stop,raw.decode_u16(pos+2),clip,false):return false
 					_symbols[id]=clip
@@ -106,6 +115,8 @@ func _timeline(pos:int,end:int,count:int,rows:Array,root:bool)->bool:
 					var label:=raw.slice(pos,zero).get_string_from_utf8()
 					if labels.has(label) or rows.size()>=count:return _fail("Invalid or duplicate label")
 					labels[label]=rows.size()+1
+			12,59,72,82:
+				return _fail("ActionScript tag %d requires a script runtime. For AIR check the application descriptor and dependencies."%tag)
 			9,41,64,65,69,77,86:pass
 			_:return _fail("Unsupported SWF tag %d"%tag)
 		pos=stop
@@ -114,13 +125,14 @@ func _timeline(pos:int,end:int,count:int,rows:Array,root:bool)->bool:
 func _place(display:Dictionary,frame:int,pos:int,end:int,extended:bool)->bool:
 	if pos+3+int(extended)>end:return _fail("Truncated placement")
 	var flags:=raw[pos]
-	if flags&192 or (extended and raw[pos+1]!=0):return _fail("Unsupported placement flags")
+	var more:=raw[pos+1] if extended else 0
+	if flags&128 or more&254:return _fail("Unsupported placement flags")
 	pos+=1+int(extended)
 	var depth:=raw.decode_u16(pos)
 	pos+=2
 	if depth==0 or (flags&1 and not display.has(depth)):return _fail("Missing placement depth")
-	# Index, local matrix, ratio, birth frame, multiplicative RGBA.
-	var item:Array=display[depth].duplicate() if flags&1 else [0,Transform2D.IDENTITY,0,frame,Color.WHITE]
+	# Index, local matrix, ratio, birth frame, multiplicative RGBA, depth, clip end, filters.
+	var item:Array=display[depth].duplicate() if flags&1 else [0,Transform2D.IDENTITY,0,frame,Color.WHITE,depth,0,[],Vector4.ZERO]
 	if flags&2:
 		if pos+2>end:return _fail("Missing character")
 		item[0]=raw.decode_u16(pos)
@@ -133,13 +145,18 @@ func _place(display:Dictionary,frame:int,pos:int,end:int,extended:bool)->bool:
 	if flags&8:
 		bit=pos*8
 		limit=end*8
-		if bits(1):return _fail("Additive color transform unsupported")
+		var additive:=bits(1)
 		var multiply:=bits(1)
 		var n:=bits(4)
 		var color:=Color.WHITE
 		if multiply:
 			for c in 4:color[c]=bits(n,true)/256.0
 		item[4]=color
+		var bias:=Vector4.ZERO
+		if additive:
+			for c in 4:bias[c]=bits(n,true)/255.0
+			if bias.w!=0:return _fail("Alpha offset unsupported")
+		item[8]=bias
 		pos=(bit+7)>>3
 	if flags&16:
 		if pos+2>end:return _fail("Missing ratio")
@@ -148,45 +165,135 @@ func _place(display:Dictionary,frame:int,pos:int,end:int,extended:bool)->bool:
 	if flags&32:
 		while pos<end and raw[pos]!=0:pos+=1
 		pos+=1
+	if flags&64:
+		if pos+2>end:return _fail("Missing clip depth")
+		item[6]=raw.decode_u16(pos)
+		if item[6]<=depth:return _fail("Invalid clip depth")
+		pos+=2
+	if more&1:
+		if pos>=end:return _fail("Missing filter count")
+		var count:=raw[pos]
+		pos+=1
+		if count>8:return _fail("Too many filters")
+		var filters:=[]
+		for i in count:
+			if pos>=end:return _fail("Missing filter")
+			var kind:=raw[pos]
+			pos+=1
+			var fx:={"kind":kind}
+			if kind==6:
+				if pos+80>end:return _fail("Truncated color matrix")
+				var rows:=PackedVector4Array()
+				var bias:=Vector4()
+				for j in 4:
+					var row:=Vector4()
+					for k in 4:row[k]=raw.decode_float(pos+4*k)
+					bias[j]=raw.decode_float(pos+16)/255.0
+					if not row.is_finite() or not is_finite(bias[j]):return _fail("Invalid color matrix")
+					rows.append(row)
+					pos+=20
+				fx.rows=rows
+				fx.bias=bias
+			elif kind in [1,2]:
+				if pos+(9 if kind==1 else 15)>end:return _fail("Truncated blur or glow")
+				if kind==2:
+					fx.glow=Color8(raw[pos],raw[pos+1],raw[pos+2],raw[pos+3])
+					pos+=4
+				fx.radius=Vector2(raw.decode_s32(pos),raw.decode_s32(pos+4))/131072.0
+				if fx.radius.x<0 or fx.radius.y<0 or fx.radius.x>128 or fx.radius.y>128:return _fail("Invalid radius")
+				pos+=8
+				if kind==2:
+					fx.strength=raw.decode_u16(pos)/256.0
+					pos+=2
+					fx.inner=bool(raw[pos]&128)
+					if (raw[pos]&127)!=33:return _fail("Only single-pass composite glow supported")
+				elif raw[pos]!=8:return _fail("Only single-pass blur supported")
+				pos+=1
+			else:return _fail("Unsupported filter %d"%kind)
+			filters.append(fx)
+		item[7]=filters
 	if invalid or pos!=end:return _fail("Invalid placement fields")
 	display[depth]=item
 	return true
 
 func draw_list(index:int)->Array:
 	var list:=[]
+	effects=Effects.new()
 	_visits=0
+	_parts=0
 	problem=""
 	_flatten(frames,index,Transform2D.IDENTITY,Color.WHITE,[],list)
+	if problem.is_empty():problem=effects.problem
 	return list
 
 func _flatten(rows:Array,age:int,t:Transform2D,tint:Color,stack:Array,list:Array):
 	var f:=age%rows.size()
+	var masks:=[]
 	for item in rows[f]:
-		_visits+=1
-		if _visits>4096 or list.size()>=2048 or stack.size()>16:
-			problem="Display list limit"
-			return
-		var id:int=item[0]
-		var symbol:Variant=_symbols[id]
-		var local:Transform2D=t*item[1]
-		var color:Color=tint*item[4]
-		if symbol is Array:
-			if stack.has(id):
-				problem="Recursive sprite"
+		while not masks.is_empty() and masks.back()[0]<item[5]:masks.pop_back()
+		var parts:=[]
+		var adjusted:bool=item[8]!=Vector4.ZERO
+		_emit(rows,age,f,item,t,Color.WHITE if adjusted else tint,stack,parts)
+		if adjusted:
+			var rows4:=PackedVector4Array()
+			for c in 4:
+				var v:=Vector4.ZERO
+				v[c]=tint[c]
+				rows4.append(v)
+			var bias:Vector4=item[8]*Vector4(tint.r,tint.g,tint.b,tint.a)
+			parts=effects.wrap(parts,{"kind":6,"rows":rows4,"bias":bias})
+		if not problem.is_empty():return
+		for fx in item[7]:parts=effects.wrap(parts,fx)
+		if item[6]:
+			if masks.size()>=8 or (not masks.is_empty() and item[6]>masks.back()[0]):
+				problem="Crossing or excessive masks"
 				return
-			_flatten(symbol,(age if rows.size()==1 else f)-item[3],local,color,stack+[id],list)
-			if not problem.is_empty():return
+			masks.append([item[6],parts])
 			continue
-		var parts:Array
-		if symbol is Dictionary:parts=symbol.parts
-		else:
-			var key:=Vector2i(id,item[2])
-			if not _poses.has(key):
-				var pose:Array=symbol.pose(item[2])
-				if pose.is_empty():
-					problem="Cannot render morph %d"%id
-					return
-				if _poses.size()>=POSE_LIMIT:_poses.erase(_poses.keys()[0])
-				_poses[key]=pose
-			parts=_poses[key]
-		for part in parts:list.append([part[0],part[1],part[2]*color,local])
+		for mask in masks:
+			_parts+=mask[1].size()
+			if _parts>8192:
+				problem="Mask geometry budget exceeded"
+				return
+			parts=[] if mask[1].is_empty() else effects.wrap(parts,{"kind":0},mask[1])
+		list.append_array(parts)
+		if list.size()>2048 or not effects.problem.is_empty():
+			problem=effects.problem if not effects.problem.is_empty() else "Display list limit"
+			return
+
+func _emit(rows:Array,age:int,f:int,item:Array,t:Transform2D,tint:Color,stack:Array,list:Array):
+	_visits+=1
+	if _visits>4096 or stack.size()>16:
+		problem="Display list limit"
+		return
+	var id:int=item[0]
+	var symbol:Variant=_symbols[id]
+	var local:Transform2D=t*item[1]
+	var color:Color=tint*item[4]
+	if overrides.has(id):
+		var patch:Array=overrides[id]
+		list.append([patch[0],null,color,local,patch[1]])
+		return
+	if symbol is Array:
+		if stack.has(id):
+			problem="Recursive sprite"
+			return
+		_flatten(symbol,(age if rows.size()==1 else f)-item[3],local,color,stack+[id],list)
+		return
+	var parts:Array
+	if symbol is Dictionary:parts=symbol.parts
+	else:
+		var key:=Vector2i(id,item[2])
+		if not _poses.has(key):
+			var pose:Array=symbol.pose(item[2])
+			if pose.is_empty():
+				problem="Cannot render morph %d"%id
+				return
+			if _poses.size()>=POSE_LIMIT:_poses.erase(_poses.keys()[0])
+			_poses[key]=pose
+		parts=_poses[key]
+	_parts+=parts.size()
+	if _parts>8192:
+		problem="Geometry budget exceeded"
+		return
+	for part in parts:list.append([part[0],part[1],part[2]*color,local])

@@ -25,7 +25,7 @@ var _playing:=false
 var _start:=1
 var _end:=0
 var _fraction:=0.0
-var _layers:Array[MeshInstance2D]=[]
+var _canvas:Node2D
 
 func _error(message:String)->bool:
 	last_error=message
@@ -33,8 +33,15 @@ func _error(message:String)->bool:
 	return false
 
 ## Replaces the current movie only after decoding and drawing its first frame.
-func load_movie(path:String)->bool:
+func load_movie(path:String,replacements:Dictionary={})->bool:
 	var next:=Movie.new()
+	for id in replacements:
+		var entry:Variant=replacements[id]
+		if not id is int or not entry is Array or entry.size()!=2 or not entry[0] is Texture2D or not entry[1] is Rect2:
+			return _error("Expected {character_id: [Texture2D, Rect2]}")
+		var rect:Rect2=entry[1]
+		if not rect.is_finite() or not rect.has_area():return _error("Invalid replacement rectangle")
+		next.overrides[id]=[Movie.Effects.quad(rect),entry[0]]
 	if not next.read_file(path):return _error(next.problem)
 	var list:=next.draw_list(0)
 	if not next.problem.is_empty():return _error(next.problem)
@@ -57,10 +64,8 @@ func unload_movie():
 	_end=0
 	_start=1
 	_fraction=0
-	for layer in _layers:
-		remove_child(layer)
-		layer.queue_free()
-	_layers.clear()
+	if is_instance_valid(_canvas):_canvas.free()
+	_canvas=null
 
 func get_labels()->Dictionary:
 	return _movie.labels.duplicate() if _movie!=null else {}
@@ -144,20 +149,28 @@ func advance(seconds:float):
 	if finished:animation_finished.emit()
 	elif wrapped:animation_looped.emit()
 
+## Override one character throughout the current movie, preserving its placements.
+## Pass null to restore the original. Rect is in symbol-local pixels.
+func set_symbol_texture(id:int,texture:Texture2D,rect:=Rect2())->bool:
+	if _movie==null or not _movie._symbols.has(id):return _error("Unknown character %d"%id)
+	if texture==null and _movie._symbols[id] is Dictionary and _movie._symbols[id].parts.is_empty():
+		return _error("Reload without the initial replacement to decode this symbol")
+	var previous:=_movie.overrides.duplicate()
+	if texture==null:_movie.overrides.erase(id)
+	else:
+		if rect==Rect2():rect.size=texture.get_size()
+		if not rect.is_finite() or not rect.has_area():return _error("Invalid symbol rectangle")
+		_movie.overrides[id]=[Movie.Effects.quad(rect),texture]
+	var list:=_movie.draw_list(_current-1)
+	if not _movie.problem.is_empty():
+		_movie.overrides=previous
+		return _error(_movie.problem)
+	_show_layers(list)
+	last_error=""
+	return true
+
 func _show_layers(list:Array):
-	for i in list.size():
-		if i==_layers.size():
-			var node:=MeshInstance2D.new()
-			add_child(node)
-			_layers.append(node)
-		var layer:=_layers[i]
-		var part:Array=list[i]
-		layer.mesh=part[0]
-		layer.material=part[1]
-		layer.self_modulate=part[2]
-		layer.transform=part[3]
-		layer.visible=true
-	for i in range(list.size(),_layers.size()):
-		_layers[i].visible=false
-		_layers[i].mesh=null
-		_layers[i].material=null
+	if not is_instance_valid(_canvas):
+		_canvas=Node2D.new()
+		add_child(_canvas)
+	Movie.Effects.sync(_canvas,list)

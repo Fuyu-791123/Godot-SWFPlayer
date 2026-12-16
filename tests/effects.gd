@@ -1,0 +1,60 @@
+extends SceneTree
+const Player=preload("../addons/swf_player/swf_player.gd")
+var failures:=[]
+func check(ok:bool,label:String):
+	if not ok:failures.append(label)
+
+func _initialize():run.call_deferred()
+
+func shot()->Image:
+	await RenderingServer.frame_post_draw
+	return root.get_texture().get_image()
+
+func run():
+	RenderingServer.set_default_clear_color(Color.BLACK)
+	var p:=Player.new()
+	root.add_child(p)
+	p.set_process(false)
+	if not p.load_movie("res://examples/effects.swf"):
+		print(p.last_error)
+		quit(1)
+		return
+	var a:Image=await shot()
+	a.save_png("user://effects.png")
+	check(a.get_pixel(75,90).r>.8 and a.get_pixel(225,90).r>.8,"gradient start")
+	check(a.get_pixel(415,90).r>.8,"overlap")
+	check(a.get_pixel(365,90).r<.1 and a.get_pixel(465,90).r<.1,"both masks")
+	check(a.get_pixel(81,335).r>.85 and a.get_pixel(75,335).r<.8,"focal")
+	check(a.get_pixel(244,335).b>.7 and a.get_pixel(394,335).r>.7,"reflect and repeat")
+	var green:=a.get_pixel(75,250)
+	check(green.g>.95 and green.r<.05 and absf(green.b-.125)<.02,"matrix")
+	check(a.get_pixel(225,250).r>.9 and a.get_pixel(267,250).r>.01 and a.get_pixel(267,250).r<.95,"blur")
+	check(a.get_pixel(422,250).b>.01 and a.get_pixel(375,250).r>.95,"outer glow")
+	check(a.get_pixel(565,250).b>.1 and a.get_pixel(525,250).r>.95,"inner glow")
+	check(p.goto_and_stop(2),"middle")
+	var b:Image=await shot()
+	check(b.get_pixel(75,90).g>.4 and b.get_pixel(75,90).r>.35,"interpolated")
+	var img:=Image.create(8,8,false,Image.FORMAT_RGBA8)
+	img.fill(Color.BLUE)
+	var tex:=ImageTexture.create_from_image(img)
+	check(p.set_symbol_texture(4,tex,Rect2(-80,-80,160,160)),"override")
+	var c:Image=await shot()
+	check(c.get_pixel(415,90).b>.9 and c.get_pixel(450,90).b<.1,"masked texture")
+	check(not p.set_symbol_texture(999,tex),"invalid id")
+	check(p.set_symbol_texture(4,null) and p.goto_and_stop(3),"restore")
+	var d:Image=await shot()
+	check(d.get_pixel(75,90).g>.9 and d.get_pixel(225,90).g>.9,"gradient end")
+	check(d.get_pixel(365,90).r>.9 and d.get_pixel(465,90).r>.9,"mask removed")
+	check(p.goto_and_stop(1),"seek")
+	var e:Image=await shot()
+	check(a.get_data()==e.get_data(),"repeat")
+	check(not p.load_movie("res://examples/effects.swf",{4:[tex]}),"bad replacement")
+	check(p.total_frames==3,"preserve movie")
+	check(p.load_movie("res://examples/effects.swf",{4:[tex,Rect2(-80,-80,160,160)]}),"initial replacement")
+	var g:Image=await shot()
+	check(g.get_pixel(415,90).b>.9,"first frame replacement")
+	check(not p.set_symbol_texture(4,null),"no missing original")
+	p.unload_movie()
+	check(p.get_child_count()==0,"release")
+	print("effects failures ",failures)
+	quit(int(not failures.is_empty()))

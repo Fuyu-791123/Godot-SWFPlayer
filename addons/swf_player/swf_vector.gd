@@ -36,13 +36,14 @@ func _styles()->bool:
 		var style:={"kind":kind,"edges":[],"color":Color.WHITE}
 		if kind==0:
 			style.color=_color()
-		elif kind in [16,18]:
+		elif kind in [16,18,19]:
 			var m:=matrix(bit>>3,limit>>3)
 			_align()
 			var t:=Transform2D(Vector2(m[0],m[1]),Vector2(m[2],m[3]),Vector2(m[4],m[5]))
 			if is_zero_approx(t.determinant()):return false
 			style.inverse=t.affine_inverse()
-			if bits(4)!=0:return false
+			style.spread=bits(2)
+			if style.spread==3 or bits(2)!=0:return false
 			var n:=bits(4)
 			if n==0:return false
 			var colors:=PackedColorArray()
@@ -52,6 +53,10 @@ func _styles()->bool:
 				if j>0 and at<stops[j-1]:return false
 				stops.append(at)
 				colors.append(_color())
+			if kind==19:
+				var fraction:=bits(8)
+				style.focal=(bits(8,true)*256+fraction)/256.0
+				if absf(style.focal)>=1.0:return false
 			style.stops=stops
 			style.colors=colors
 		else:return false
@@ -221,7 +226,9 @@ func _meshes()->Array:
 			arrays[Mesh.ARRAY_TEX_UV]=uv
 			mat=ShaderMaterial.new()
 			mat.shader=GRADIENT
-			mat.set_shader_parameter("radial",style.kind==18)
+			mat.set_shader_parameter("radial",style.kind!=16)
+			mat.set_shader_parameter("spread",style.get("spread",0))
+			mat.set_shader_parameter("focal",style.get("focal",0.0))
 			mat.set_shader_parameter("count",style.stops.size())
 			style.stops.resize(15)
 			style.colors.resize(15)

@@ -1,5 +1,5 @@
 extends "swf_vector.gd"
-## DefineMorphShape (46), solid fills. Start edges own both sides' style indices.
+## DefineMorphShape (46), solid and normal pad gradient fills. Start edges own both sides' style indices.
 var _start:Array=[]
 var _finish:Array=[]
 var _line_count:=0
@@ -63,10 +63,29 @@ func read_morph(bytes:PackedByteArray,pos:int,end:int)->bool:
 	var count:=bits(8)
 	if count==0 or count==255:return false
 	for i in count:
-		if bits(8)!=0:return false
-		var a:=_color()
-		var b:=_color()
-		styles.append({"kind":0,"a":a,"b":b,"edges":[]})
+		var kind:=bits(8)
+		if kind==0:
+			var a:=_color()
+			var b:=_color()
+			styles.append({"kind":0,"a":a,"b":b,"edges":[]})
+		elif kind in [16,18]:
+			var start_matrix:=matrix(bit>>3,second)
+			_align()
+			var end_matrix:=matrix(bit>>3,second)
+			_align()
+			var stops:=bits(8)
+			if stops<1 or stops>15:return false
+			var pairs:=[]
+			for j in stops:
+				var at:=bits(8)
+				var a:=_color()
+				var to:=bits(8)
+				var b:=_color()
+				if j and (at<pairs.back()[0] or to<pairs.back()[2]):return false
+				pairs.append([at,a,to,b])
+			styles.append({"kind":kind,"color":Color.WHITE,"edges":[],
+				"from":start_matrix,"to":end_matrix,"pairs":pairs})
+		else:return false
 	_line_count=bits(8)
 	if _line_count==255:return false
 	for i in _line_count:
@@ -94,7 +113,22 @@ func pose(ratio:int)->Array:
 	invalid=false
 	for style in styles:
 		style.edges.clear()
-		style.color=style.a.lerp(style.b,weight)
+		if style.kind==0:
+			style.color=style.a.lerp(style.b,weight)
+			continue
+		# Morph each matrix component before inversion, without angle decomposition.
+		var m:=PackedFloat32Array()
+		for j in 6:m.append(lerpf(style.from[j],style.to[j],weight))
+		var t:=Transform2D(Vector2(m[0],m[1]),Vector2(m[2],m[3]),Vector2(m[4],m[5]))
+		if is_zero_approx(t.determinant()):return []
+		style.inverse=t.affine_inverse()
+		var stops:=PackedFloat32Array()
+		var colors:=PackedColorArray()
+		for pair in style.pairs:
+			stops.append(lerpf(pair[0],pair[2],weight)/255.0)
+			colors.append(pair[1].lerp(pair[3],weight))
+		style.stops=stops
+		style.colors=colors
 	for i in _start.size():
 		var a:Array=_start[i]
 		var b:Array=_finish[i]

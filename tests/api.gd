@@ -29,7 +29,7 @@ func run():
 		p.play()
 		for i in n:
 			check(p.current_frame==i+1 and p.is_playing(),"tick "+str(i))
-			if n==120:check(p._layers.filter(func(l):return l.visible).size()==(4 if i<60 else 3),"depth "+str(i))
+			if n==120:check(p._canvas.get_child_count()==(4 if i<60 else 3),"depth "+str(i))
 			p.advance(1.0/fps)
 		check(p.current_frame==1,"loop")
 		p.advance(0.5/fps)
