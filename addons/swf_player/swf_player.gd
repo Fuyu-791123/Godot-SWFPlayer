@@ -7,6 +7,16 @@ signal animation_finished
 signal animation_looped
 signal playback_error(message:String)
 
+const Prepared=preload("prepared_movie.gd")
+const PassPool=preload("pass_pool.gd")
+var _pool:PassPool
+@export var pool_effects:=true
+## Samples per source frame. Does not change frame rate or label timing.
+@export_enum("Authored:1","Double:2","Quadruple:4") var samples_per_frame:int=1
+## Optional: refresh color and filter values only at half frames.
+@export var half_rate_paint:=false
+var _phase:=0.0
+var _paint_phase:=0.0
 const Movie=preload("movie.gd")
 ## Opt in before loading a complex movie. Can consume substantial GPU memory.
 @export var large_effects:=false
@@ -46,21 +56,44 @@ func load_movie(path:String,replacements:Dictionary={})->bool:
 		if not rect.is_finite() or not rect.has_area():return _error("Invalid replacement rectangle")
 		next.overrides[id]=[Movie.Effects.quad(rect),entry[0]]
 	if not next.read_file(path):return _error(next.problem)
+	return _install(next)
+
+## Use a trusted, precompiled resource. Timeline position and overrides are per player.
+func load_prepared(asset:Prepared)->bool:
+	if asset==null:return _error("Missing prepared movie")
+	var next:=asset.instantiate_movie()
+	if not next.problem.is_empty():return _error(next.problem)
+	next.large_effects=large_effects
+	return _install(next)
+
+func _install(next:Movie)->bool:
 	var list:=next.draw_list(0)
 	if not next.problem.is_empty():return _error(next.problem)
+	_release_pool()
 	_movie=next
 	_start=1
 	_end=total_frames
 	_fraction=0
 	_playing=false
 	_current=1
+	_phase=0
+	_paint_phase=0
 	last_error=""
 	_show_layers(list)
 	movie_loaded.emit()
 	frame_changed.emit(1)
 	return true
 
+## Last displayed frame. Pixels include retained atlas capacity.
+func get_pool_stats()->Dictionary:
+	return _pool.stats.duplicate() if _pool!=null else {}
+
+func _release_pool():
+	if is_instance_valid(_pool):_pool.free()
+	_pool=null
+
 func unload_movie():
+	_release_pool()
 	_movie=null
 	_playing=false
 	_current=0
@@ -105,15 +138,24 @@ func play_label(label:String,segment:=true)->bool:
 			if start>first:last=mini(last,start-1)
 	return _seek(first,true,first,last)
 
-func _seek(frame:int,resume:bool,first:int,last:int)->bool:
+## Seek without changing the authored duration. Phase is in [0,1).
+func goto_sample(frame:int,phase:float)->bool:
+	if not is_finite(phase) or phase<0 or phase>=1:return _error("Invalid sample phase")
+	return _seek(frame,false,1,total_frames,phase)
+
+func _seek(frame:int,resume:bool,first:int,last:int,phase:=0.0)->bool:
 	if frame<1 or frame>total_frames:return _error("Frame out of range: %d"%frame)
-	var list:=_movie.draw_list(frame-1)
+	if frame==last:phase=0
+	var paint_phase:=floorf(phase*2)/2 if half_rate_paint else phase
+	var list:=_movie.draw_list(frame-1,phase,paint_phase)
 	if not _movie.problem.is_empty():return _error(_movie.problem)
 	last_error=""
 	_start=first
 	_end=last
 	_playing=resume
-	_fraction=0
+	_fraction=phase
+	_phase=phase
+	_paint_phase=paint_phase
 	_show_layers(list)
 	var changed:=_current!=frame
 	_current=frame
@@ -129,7 +171,6 @@ func advance(seconds:float):
 	var time:=_fraction+seconds*frame_rate*speed_scale
 	var steps:=floori(time+0.00000001)
 	_fraction=maxf(0,time-steps)
-	if steps==0:return
 	var target:=_current+steps
 	var wrapped:=target>_end
 	var finished:=wrapped and not loop
@@ -137,13 +178,19 @@ func advance(seconds:float):
 		if finished:target=_end
 		else:target=_start+posmod(target-_start,_end-_start+1)
 	var changed:=_current!=target
-	if changed:
-		var list:=_movie.draw_list(target-1)
+	var count:=samples_per_frame if samples_per_frame in [2,4] else 1
+	var phase:=floorf((_fraction+1e-8)*count)/count if target<_end else 0.0
+	phase=minf(phase,1.0-1.0/count)
+	var paint_phase:=floorf(phase*2)/2 if half_rate_paint else phase
+	if changed or phase!=_phase or paint_phase!=_paint_phase:
+		var list:=_movie.draw_list(target-1,phase,paint_phase)
 		if not _movie.problem.is_empty():
 			pause()
 			_error(_movie.problem)
 			return
 		_show_layers(list)
+		_phase=phase
+		_paint_phase=paint_phase
 		_current=target
 	if finished:
 		_playing=false
@@ -164,7 +211,7 @@ func set_symbol_texture(id:int,texture:Texture2D,rect:=Rect2())->bool:
 		if rect==Rect2():rect.size=texture.get_size()
 		if not rect.is_finite() or not rect.has_area():return _error("Invalid symbol rectangle")
 		_movie.overrides[id]=[Movie.Effects.quad(rect),texture]
-	var list:=_movie.draw_list(_current-1)
+	var list:=_movie.draw_list(_current-1,_phase,_paint_phase)
 	if not _movie.problem.is_empty():
 		_movie.overrides=previous
 		return _error(_movie.problem)
@@ -211,4 +258,10 @@ func _show_layers(list:Array):
 	if not is_instance_valid(_canvas):
 		_canvas=Node2D.new()
 		add_child(_canvas)
+	if pool_effects and (_movie.effects.passes>0 or _pool!=null):
+		if _pool==null:
+			_pool=PassPool.new()
+			add_child(_pool)
+		if _pool.render(_canvas,list,_movie.effects.pixel_limit):return
+	_release_pool()
 	Movie.Effects.sync(_canvas,list)

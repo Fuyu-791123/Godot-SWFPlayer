@@ -331,7 +331,10 @@ func _meshes()->Array:
 			style.stops.resize(15)
 			style.colors.resize(15)
 			mat.set_shader_parameter("stops",style.stops)
-			mat.set_shader_parameter("colors",style.colors)
+			# Match vec4[] exactly so ResourceSaver preserves these uniforms.
+			var rgba_stops:=PackedVector4Array()
+			for c in style.colors:rgba_stops.append(Vector4(c.r,c.g,c.b,c.a))
+			mat.set_shader_parameter("colors",rgba_stops)
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
 		result.append([mesh,mat,style.color])
 	_flush_solid(result,solid,colors)

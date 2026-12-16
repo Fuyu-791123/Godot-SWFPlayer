@@ -1,5 +1,7 @@
 # 局部替换、滤镜与 AIR 白屏排查
 
+[滤镜画布复用、时间轴补帧、预编译与测试 · Performance guide](PERFORMANCE.md)
+
 ## 先试一个可复现的小样
 
 用 Godot 4.7.2 打开工程。将 README 示例的路径换成 `res://examples/effects.swf`，或在工程目录运行 `godot -s tests/effects.gd`。此测试需要图形设备，不能加 --headless。第一帧会保存到 user://effects.png。原来的 F5 演示仍然只切换两个主样例。

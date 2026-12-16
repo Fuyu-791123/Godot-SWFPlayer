@@ -61,6 +61,7 @@ func _count_copy(pass_info:Dictionary):
 
 static func _surface(layer:MeshInstance2D,i:int,rect:Rect2,parts:Array)->ViewportTexture:
 	var view:SubViewport
+	if i<layer.get_child_count() and layer.get_child(i) is BackBufferCopy:layer.get_child(i).free()
 	if i==layer.get_child_count():
 		view=SubViewport.new()
 		view.disable_3d=true
@@ -99,7 +100,7 @@ static func sync(parent:Node,parts:Array):
 					copy=BackBufferCopy.new()
 					copy.show_behind_parent=true
 					layer.add_child(copy)
-				copy.rect=extra.rect.grow(1)
+				copy.copy_mode=BackBufferCopy.COPY_MODE_VIEWPORT
 				used=2
 			elif extra.fx.kind==8:mat.shader=ADD
 			else:
@@ -110,6 +111,16 @@ static func sync(parent:Node,parts:Array):
 				mat.set_shader_parameter("mask_tex",_surface(layer,1,extra.rect,extra.mask))
 				used=2
 			layer.material=mat
-		else:layer.texture=extra
+		else:
+			layer.texture=extra
+			if part.size()>5:
+				if layer.get_child_count()>0 and not layer.get_child(0) is BackBufferCopy:
+					while layer.get_child_count()>0:layer.get_child(-1).free()
+				if layer.get_child_count()==0:
+					var copy:=BackBufferCopy.new()
+					copy.show_behind_parent=true
+					layer.add_child(copy)
+				layer.get_child(0).copy_mode=BackBufferCopy.COPY_MODE_VIEWPORT
+				used=1
 		while layer.get_child_count()>used:layer.get_child(-1).free()
 	while parent.get_child_count()>parts.size():parent.get_child(-1).free()

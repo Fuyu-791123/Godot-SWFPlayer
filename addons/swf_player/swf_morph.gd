@@ -1,5 +1,5 @@
 extends "swf_vector.gd"
-## DefineMorphShape (46), solid and normal pad gradient fills. Start edges own both sides' style indices.
+## DefineMorphShape (46) and fill-only DefineMorphShape2 (84), solid and normal pad gradient fills. Start edges own both sides' style indices.
 var _start:Array=[]
 var _finish:Array=[]
 var _line_count:=0
@@ -40,7 +40,7 @@ func _path(first:bool)->Array:
 		result.append([from,control,pen,left,right])
 	return []
 
-func read_morph(bytes:PackedByteArray,pos:int,end:int)->bool:
+func read_morph(bytes:PackedByteArray,pos:int,end:int,extended:=false)->bool:
 	_start.clear()
 	_finish.clear()
 	styles.clear()
@@ -49,10 +49,11 @@ func read_morph(bytes:PackedByteArray,pos:int,end:int)->bool:
 	raw=bytes
 	bit=(pos+2)*8
 	limit=end*8
-	for i in 2:
+	for i in (4 if extended else 2):
 		var n:=bits(5)
 		bit+=n*4
 		_align()
+	if extended and bits(8)!=0:return false
 	var offset:=bit>>3
 	if invalid or offset+4>end:return false
 	var second:=offset+4+raw.decode_u32(offset)
@@ -87,7 +88,7 @@ func read_morph(bytes:PackedByteArray,pos:int,end:int)->bool:
 				"from":start_matrix,"to":end_matrix,"pairs":pairs})
 		else:return false
 	_line_count=bits(8)
-	if _line_count==255:return false
+	if _line_count==255 or (extended and _line_count!=0):return false
 	for i in _line_count:
 		# Zero width alone can still mean a visible hairline.
 		bit+=32

@@ -1,7 +1,11 @@
 extends "swf_bits.gd"
 ## Script-free SWF timeline. A snapshot per ShowFrame makes seeking deterministic.
+const FrameTween=preload("tween.gd")
+var _phase:=0.0
+var _paint_phase:=0.0
 const Bitmap=preload("bitmap.gd")
 var images:={}
+var morph_bytes:={}
 var image_pixels:=0
 const Effects=preload("effects.gd")
 var effects:=Effects.new()
@@ -102,14 +106,14 @@ func _timeline(pos:int,end:int,count:int,rows:Array,root:bool)->bool:
 				if id==0 or images.has(id) or _symbols.has(id):return _fail("Duplicate or invalid character")
 				if overrides.has(id):
 					_symbols[id]={"parts":[]}
-				elif tag==84:return _fail("DefineMorphShape2 needs a texture override")
 				elif tag==39:
 					var clip:=[]
 					if not _timeline(pos+4,stop,raw.decode_u16(pos+2),clip,false):return false
 					_symbols[id]=clip
-				elif tag==46:
+				elif tag in [46,84]:
 					var morph:=Morph.new()
-					if not morph.read_morph(raw,pos,stop):return _fail("Unsupported morph %d"%id)
+					if not morph.read_morph(raw,pos,stop,tag==84):return _fail("Unsupported morph %d"%id)
+					morph_bytes[id]=[raw.slice(pos,stop),tag==84]
 					_symbols[id]=morph
 				else:
 					var shape:=Shape.new()
@@ -255,10 +259,12 @@ func static_list(id:int)->Array:
 		return []
 	return _draw(_symbols[id],0)
 
-func draw_list(index:int)->Array:
-	return _draw(frames,index)
+func draw_list(index:int,phase:=0.0,paint_phase:=0.0)->Array:
+	return _draw(frames,index,phase,paint_phase)
 
-func _draw(timeline:Array,index:int)->Array:
+func _draw(timeline:Array,index:int,phase:=0.0,paint_phase:=0.0)->Array:
+	_phase=phase
+	_paint_phase=paint_phase
 	var list:=[]
 	effects=Effects.new()
 	if large_effects:
@@ -274,9 +280,21 @@ func _draw(timeline:Array,index:int)->Array:
 func _flatten(rows:Array,age:int,t:Transform2D,tint:Color,stack:Array,list:Array):
 	var f:=age%rows.size()
 	var masks:=[]
-	for item in rows[f]:
+	var items:Array=rows[f]
+	if _phase>0 and rows.size()>1 and (f+1<rows.size() or not stack.is_empty()):
+		items=FrameTween.row(items,rows[(f+1)%rows.size()],_phase,_paint_phase)
+	for item in items:
 		while not masks.is_empty() and masks.back()[0]<item[5]:masks.pop_back()
 		var parts:=[]
+		# Apply group opacity once after compositing a filtered sprite.
+		# Fading every child separately exposes overlapping paint.
+		var alpha:=1.0
+		if (item[9] in [4,8] or not item[7].is_empty()) and item[4].a!=1.0 and _symbols[item[0]] is Array:
+			alpha=item[4].a
+			item=item.duplicate()
+			var paint:Color=item[4]
+			paint.a=1.0
+			item[4]=paint
 		var adjusted:bool=item[8]!=Vector4.ZERO
 		_emit(rows,age,f,item,t,Color.WHITE if adjusted else tint,stack,parts)
 		if adjusted:
@@ -291,6 +309,8 @@ func _flatten(rows:Array,age:int,t:Transform2D,tint:Color,stack:Array,list:Array
 		for fx in item[7]:
 			if fx.kind==2 and fx.strength==0 and not fx.knockout:continue
 			parts=effects.wrap(parts,fx)
+		if alpha!=1.0:
+			for part in parts:part[2].a*=alpha
 		if item[6]:
 			if masks.size()>=8 or (not masks.is_empty() and item[6]>masks.back()[0]):
 				problem="Crossing or excessive masks"

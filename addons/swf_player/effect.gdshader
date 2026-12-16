@@ -10,10 +10,16 @@ uniform bool inner;
 uniform bool knockout;
 uniform vec4 rows[4];
 uniform vec4 bias;
+uniform vec4 region;
 varying vec4 tint;
 void vertex() { tint = COLOR; }
 void fragment() {
-	vec4 src = texture(TEXTURE, UV);
+	vec2 size = region.zw;
+	vec2 uv = UV;
+	if (size.x>0.0) {
+		uv = (region.xy + UV*size)*TEXTURE_PIXEL_SIZE;
+	} else size = 1.0/TEXTURE_PIXEL_SIZE;
+	vec4 src = texture(TEXTURE, uv);
 	vec4 out_col = vec4(src.rgb / max(src.a, 0.00001), src.a);
 	if (kind == 0) {
 		out_col.a *= texture(mask_tex, UV).a;
@@ -25,9 +31,11 @@ void fragment() {
 		vec4 sum = vec4(0.0);
 		for (int y=-4; y<=4; y++) {
 			for (int x=-4; x<=4; x++) {
-				vec2 at = UV + vec2(float(x),float(y))*radius*TEXTURE_PIXEL_SIZE*0.25;
+				vec2 at = UV + vec2(float(x),float(y))*radius/size*0.25;
 				if (all(greaterThanEqual(at,vec2(0.0))) && all(lessThan(at,vec2(1.0)))) {
-					sum += texture(TEXTURE,at)*float((5-abs(x))*(5-abs(y)))/625.0;
+					vec2 coord = at;
+					if (region.z>0.0) coord = (region.xy+clamp(at*size,vec2(0.5),size-0.5))*TEXTURE_PIXEL_SIZE;
+					sum += texture(TEXTURE,coord)*float((5-abs(x))*(5-abs(y)))/625.0;
 				}
 			}
 		}
