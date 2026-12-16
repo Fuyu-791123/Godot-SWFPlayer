@@ -10,7 +10,7 @@ LIMIT = 16 * 1024 * 1024
 SCRIPTS = {12: 'DoAction', 59: 'DoInitAction', 72: 'DoABC (legacy)', 82: 'DoABC'}
 HINTS = ('flash.desktop', 'NativeApplication', 'flash.filesystem', 'NativeWindow',
          'ExtensionContext', 'flash.data', 'SQLConnection', 'app:/', 'app-storage:/')
-KNOWN = {0, 1, 2, 9, 22, 26, 28, 32, 39, 41, 43, 46, 64, 65, 69, 70, 77, 83, 86}
+KNOWN = {0, 1, 2, 9, 21, 22, 26, 28, 32, 35, 36, 39, 41, 43, 46, 64, 65, 69, 70, 77, 83, 86}
 
 
 def read(path, limit):

@@ -1,6 +1,10 @@
 extends RefCounted
 ## Build bounded offscreen passes only for filtered or masked placements.
+const ADD=preload("add.gdshader")
+const SCREEN=preload("screen.gdshader")
 const EFFECT=preload("effect.gdshader")
+var pixel_limit:=4194304
+var pass_limit:=48
 var pixels:=0
 var passes:=0
 var problem:=""
@@ -33,7 +37,7 @@ func wrap(parts:Array,fx:Dictionary,mask:Array=[])->Array:
 	var cost:=1 if mask.is_empty() else 2
 	pixels+=int(rect.get_area())*cost
 	passes+=cost
-	if pixels>4194304 or passes>48 or rect.size.x>4096 or rect.size.y>4096:
+	if pixels>pixel_limit or passes>pass_limit or rect.size.x>4096 or rect.size.y>4096:
 		problem="Offscreen pass budget exceeded"
 		return []
 	for part in mask:
@@ -48,7 +52,7 @@ func _count_copy(pass_info:Dictionary):
 	var cost:=1 if pass_info.mask.is_empty() else 2
 	pixels+=int(pass_info.rect.get_area())*cost
 	passes+=cost
-	if pixels>4194304 or passes>48:
+	if pixels>pixel_limit or passes>pass_limit:
 		problem="Repeated mask budget exceeded"
 		return
 	for parts in [pass_info.source,pass_info.mask]:
@@ -85,9 +89,24 @@ static func sync(parent:Node,parts:Array):
 			layer.texture=_surface(layer,0,extra.rect,extra.source)
 			used=1
 			var mat:=ShaderMaterial.new()
-			mat.shader=EFFECT
-			for key in extra.fx:mat.set_shader_parameter(key,extra.fx[key])
+			if extra.fx.kind==4:
+				mat.shader=SCREEN
+				var copy:BackBufferCopy
+				if layer.get_child_count()>1 and layer.get_child(1) is BackBufferCopy:
+					copy=layer.get_child(1)
+				else:
+					while layer.get_child_count()>1:layer.get_child(-1).free()
+					copy=BackBufferCopy.new()
+					copy.show_behind_parent=true
+					layer.add_child(copy)
+				copy.rect=extra.rect.grow(1)
+				used=2
+			elif extra.fx.kind==8:mat.shader=ADD
+			else:
+				mat.shader=EFFECT
+				for key in extra.fx:mat.set_shader_parameter(key,extra.fx[key])
 			if not extra.mask.is_empty():
+				if layer.get_child_count()>1 and layer.get_child(1) is BackBufferCopy:layer.get_child(1).free()
 				mat.set_shader_parameter("mask_tex",_surface(layer,1,extra.rect,extra.mask))
 				used=2
 			layer.material=mat

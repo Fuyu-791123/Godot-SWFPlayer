@@ -7,11 +7,12 @@ from tools.inspect_swf import descriptor, inspect
 
 class InspectTest(unittest.TestCase):
     def test_movies(self):
-        for name, count in [('effects', 3), ('satellite', 120), ('orbit', 96)]:
+        for name, count in [('paint', 2), ('effects', 3), ('satellite', 120), ('orbit', 96)]:
             info = inspect(Path('examples', name+'.swf').read_bytes())
             self.assertEqual(info['stage_px'], [600, 380])
             self.assertEqual(info['frames'], count)
             self.assertFalse(info['scripts'])
+            self.assertFalse(info['other_unhandled_tags'])
 
     def test_marker_only(self):
         # Synthetic tag payload, no executable ABC. This tests hints, not AIR execution.

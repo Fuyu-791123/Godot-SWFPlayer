@@ -1,7 +1,11 @@
 extends "swf_bits.gd"
 ## Script-free SWF timeline. A snapshot per ShowFrame makes seeking deterministic.
+const Bitmap=preload("bitmap.gd")
+var images:={}
+var image_pixels:=0
 const Effects=preload("effects.gd")
 var effects:=Effects.new()
+var large_effects:=false
 var overrides:={}
 const Shape=preload("swf_vector.gd")
 const Morph=preload("swf_morph.gd")
@@ -84,10 +88,18 @@ func _timeline(pos:int,end:int,count:int,rows:Array,root:bool)->bool:
 				var row:=[]
 				for depth in depths:row.append(display[depth])
 				rows.append(row)
+			21,35,36:
+				if not root or size<3:return _fail("Invalid bitmap")
+				var id:=raw.decode_u16(pos)
+				if id==0 or _symbols.has(id) or images.has(id):return _fail("Duplicate bitmap")
+				var im:=Bitmap.decode(raw.slice(pos,stop),tag,16777216-image_pixels)
+				if im==null:return _fail("Unsupported bitmap %d"%id)
+				image_pixels+=im.get_width()*im.get_height()
+				images[id]=ImageTexture.create_from_image(im)
 			2,22,32,83,46,39,84:
 				if not root or size<4:return _fail("Invalid definition")
 				var id:=raw.decode_u16(pos)
-				if id==0 or _symbols.has(id):return _fail("Duplicate or invalid character")
+				if id==0 or images.has(id) or _symbols.has(id):return _fail("Duplicate or invalid character")
 				if overrides.has(id):
 					_symbols[id]={"parts":[]}
 				elif tag==84:return _fail("DefineMorphShape2 needs a texture override")
@@ -100,7 +112,9 @@ func _timeline(pos:int,end:int,count:int,rows:Array,root:bool)->bool:
 					if not morph.read_morph(raw,pos,stop):return _fail("Unsupported morph %d"%id)
 					_symbols[id]=morph
 				else:
-					var parts:=Shape.new().compile(raw,tag,pos,stop)
+					var shape:=Shape.new()
+					shape.bitmaps=images
+					var parts:=shape.compile(raw,tag,pos,stop)
 					if parts.is_empty():return _fail("Unsupported shape %d"%id)
 					_symbols[id]={"parts":parts}
 			26,70:
@@ -126,13 +140,13 @@ func _place(display:Dictionary,frame:int,pos:int,end:int,extended:bool)->bool:
 	if pos+3+int(extended)>end:return _fail("Truncated placement")
 	var flags:=raw[pos]
 	var more:=raw[pos+1] if extended else 0
-	if flags&128 or more&254:return _fail("Unsupported placement flags")
+	if flags&128 or more&252:return _fail("Unsupported placement flags")
 	pos+=1+int(extended)
 	var depth:=raw.decode_u16(pos)
 	pos+=2
 	if depth==0 or (flags&1 and not display.has(depth)):return _fail("Missing placement depth")
-	# Index, local matrix, ratio, birth frame, multiplicative RGBA, depth, clip end, filters.
-	var item:Array=display[depth].duplicate() if flags&1 else [0,Transform2D.IDENTITY,0,frame,Color.WHITE,depth,0,[],Vector4.ZERO]
+	# Index, local matrix, ratio, birth frame, multiplicative RGBA, depth, clip end, filters, additive RGBA, blend mode.
+	var item:Array=display[depth].duplicate() if flags&1 else [0,Transform2D.IDENTITY,0,frame,Color.WHITE,depth,0,[],Vector4.ZERO,1]
 	if flags&2:
 		if pos+2>end:return _fail("Missing character")
 		item[0]=raw.decode_u16(pos)
@@ -206,23 +220,54 @@ func _place(display:Dictionary,frame:int,pos:int,end:int,extended:bool)->bool:
 					fx.strength=raw.decode_u16(pos)/256.0
 					pos+=2
 					fx.inner=bool(raw[pos]&128)
-					if (raw[pos]&127)!=33:return _fail("Only single-pass composite glow supported")
+					fx.knockout=bool(raw[pos]&64)
+					if (raw[pos]&63)!=33:return _fail("Only single-pass composite glow supported")
 				elif raw[pos]!=8:return _fail("Only single-pass blur supported")
 				pos+=1
 			else:return _fail("Unsupported filter %d"%kind)
 			filters.append(fx)
 		item[7]=filters
+	if more&2:
+		if pos>=end or raw[pos] not in [0,1,4,8]:return _fail("Unsupported blend mode")
+		item[9]=raw[pos]
+		pos+=1
 	if invalid or pos!=end:return _fail("Invalid placement fields")
 	display[depth]=item
 	return true
 
+# A one-frame wrapper can still contain animated grandchildren. Do not
+# flatten those, or a blend that relies on the external backdrop.
+func _static_tree(id:int,seen:Dictionary,depth:int)->bool:
+	if depth>16 or overrides.has(id):return false
+	if seen.has(id):return seen[id]
+	seen[id]=false
+	var clip:Variant=_symbols[id]
+	if clip is Array:
+		if clip.size()!=1:return false
+		for item in clip[0]:
+			if item[9]>1 or not _static_tree(item[0],seen,depth+1):return false
+	seen[id]=true
+	return true
+
+func static_list(id:int)->Array:
+	if not _symbols.has(id) or not _symbols[id] is Array or not _static_tree(id,{},0):
+		problem="Expected an unmodified static sprite without backdrop blends"
+		return []
+	return _draw(_symbols[id],0)
+
 func draw_list(index:int)->Array:
+	return _draw(frames,index)
+
+func _draw(timeline:Array,index:int)->Array:
 	var list:=[]
 	effects=Effects.new()
+	if large_effects:
+		effects.pixel_limit=6291456
+		effects.pass_limit=96
 	_visits=0
 	_parts=0
 	problem=""
-	_flatten(frames,index,Transform2D.IDENTITY,Color.WHITE,[],list)
+	_flatten(timeline,index,Transform2D.IDENTITY,Color.WHITE,[],list)
 	if problem.is_empty():problem=effects.problem
 	return list
 
@@ -243,7 +288,9 @@ func _flatten(rows:Array,age:int,t:Transform2D,tint:Color,stack:Array,list:Array
 			var bias:Vector4=item[8]*Vector4(tint.r,tint.g,tint.b,tint.a)
 			parts=effects.wrap(parts,{"kind":6,"rows":rows4,"bias":bias})
 		if not problem.is_empty():return
-		for fx in item[7]:parts=effects.wrap(parts,fx)
+		for fx in item[7]:
+			if fx.kind==2 and fx.strength==0 and not fx.knockout:continue
+			parts=effects.wrap(parts,fx)
 		if item[6]:
 			if masks.size()>=8 or (not masks.is_empty() and item[6]>masks.back()[0]):
 				problem="Crossing or excessive masks"
@@ -256,6 +303,7 @@ func _flatten(rows:Array,age:int,t:Transform2D,tint:Color,stack:Array,list:Array
 				problem="Mask geometry budget exceeded"
 				return
 			parts=[] if mask[1].is_empty() else effects.wrap(parts,{"kind":0},mask[1])
+		if item[9] in [4,8]:parts=effects.wrap(parts,{"kind":item[9]})
 		list.append_array(parts)
 		if list.size()>2048 or not effects.problem.is_empty():
 			problem=effects.problem if not effects.problem.is_empty() else "Display list limit"

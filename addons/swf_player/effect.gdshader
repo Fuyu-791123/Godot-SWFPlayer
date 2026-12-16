@@ -7,6 +7,7 @@ uniform vec2 radius;
 uniform vec4 glow;
 uniform float strength;
 uniform bool inner;
+uniform bool knockout;
 uniform vec4 rows[4];
 uniform vec4 bias;
 varying vec4 tint;
@@ -33,10 +34,13 @@ void fragment() {
 		if (kind == 1) {
 			out_col = vec4(sum.rgb/max(sum.a,0.00001),sum.a);
 		} else if (inner) {
-			out_col.rgb = mix(out_col.rgb,glow.rgb,clamp((1.0-sum.a)*strength*glow.a,0.0,1.0));
+			float g = clamp((1.0-sum.a)*strength*glow.a,0.0,1.0);
+			if (knockout) out_col = vec4(glow.rgb,g*src.a);
+			else out_col.rgb = mix(out_col.rgb,glow.rgb,g);
 		} else {
 			float g = (1.0-src.a)*clamp(sum.a*strength*glow.a,0.0,1.0);
-			out_col = vec4((src.rgb+glow.rgb*g)/max(src.a+g,0.00001),src.a+g);
+			if (knockout) out_col = vec4(glow.rgb,g);
+			else out_col = vec4((src.rgb+glow.rgb*g)/max(src.a+g,0.00001),src.a+g);
 		}
 	}
 	COLOR = tint*out_col;

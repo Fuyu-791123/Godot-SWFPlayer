@@ -1,10 +1,10 @@
 # SWFPlayer · Godot 4 原生矢量动画实验
 
-A GDScript Node2D for playing a subset of SWF vector animations in Godot 4. Open project.godot and press F5. Includes two original demos and an effects test movie. Tested on Windows with Godot 4.7.2. Use trusted files only.
+A GDScript Node2D for playing a subset of SWF vector animations in Godot 4. Open project.godot and press F5. Includes two original demos and two rendering test movies. Tested on Windows with Godot 4.7.2. Use trusted files only.
 
 ![双星环绕演示](preview.png)
 
-[滤镜、渐变变形、遮罩、局部换图与 AIR 白屏排查](EFFECTS.md) · [Offline SWF inspector](tools/inspect_swf.py)
+[位图、描边、静态烘焙、滤镜、渐变变形、遮罩、局部换图与 AIR 白屏排查](EFFECTS.md) · [Offline SWF inspector](tools/inspect_swf.py)
 
 ## 快速开始
 
@@ -45,9 +45,9 @@ func _ready():
 ## 适用范围
 
 - 受控的 FWS 和 CWS 文件，最大 16 MiB。读取根时间轴、帧标签、PlaceObject2、部分 PlaceObject3、RemoveObject2、DefineSprite 嵌套和乘法颜色变换。子时间轴按父帧采样，不模拟独立脚本时钟。
-- 支持部分无描边的纯色、线性和径向渐变形状，以及纯色和渐变 DefineMorphShape。形状转换为三角网格，变形按元件和比例缓存，最多保留 96 个姿态。
-- 支持部分嵌套遮罩、GPU 颜色矩阵、近似模糊和发光、按元件替换局部贴图。详见 [样例及限制](EFFECTS.md)。
-- 没有 ActionScript 虚拟机。尚不支持通用位图、文本、声音、复杂混合或全部 SWF 标签。仅加载可信来源、经过验证的素材，避免直接处理第三方上传的文件。
+- 支持部分带圆头描边的纯色、线性和径向渐变形状，以及纯色和渐变 DefineMorphShape。形状转换为三角网格，变形按元件和比例缓存，最多保留 96 个姿态。
+- 支持 JPEG2/3、部分 Lossless2、位图填充、静态子元件烘焙、滤色和加法混合、部分嵌套遮罩、GPU 颜色矩阵、近似模糊和发光、按元件替换局部贴图。详见 [样例及限制](EFFECTS.md)。
+- 没有 ActionScript 虚拟机。尚不支持全部位图格式、文本、声音、复杂混合或全部 SWF 标签。仅加载可信来源、经过验证的素材，避免直接处理第三方上传的文件。
 - 本项目是独立的矢量动画播放器。视频里的世界树使用游戏专用的位图读取器，游戏代码及素材不在本仓库内。
 
 ## 复现

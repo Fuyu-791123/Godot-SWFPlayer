@@ -120,7 +120,7 @@ func pose(ratio:int)->Array:
 		var m:=PackedFloat32Array()
 		for j in 6:m.append(lerpf(style.from[j],style.to[j],weight))
 		var t:=Transform2D(Vector2(m[0],m[1]),Vector2(m[2],m[3]),Vector2(m[4],m[5]))
-		if is_zero_approx(t.determinant()):return []
+		if absf(t.determinant())<1e-13:return []
 		style.inverse=t.affine_inverse()
 		var stops:=PackedFloat32Array()
 		var colors:=PackedColorArray()

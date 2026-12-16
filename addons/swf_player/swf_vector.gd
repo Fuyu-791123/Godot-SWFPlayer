@@ -1,12 +1,19 @@
 extends "swf_bits.gd"
-## Static un-stroked DefineShape fills. Build once per symbol, reuse at placement time.
+## Static DefineShape fills. Build once per symbol, reuse at placement time.
 ## Coordinates stay in twips until geometry is emitted. Unsupported styles fail closed.
 const GRADIENT=preload("swf_gradient.gdshader")
+const BITMAP=preload("bitmap.gdshader")
+var bitmaps:Dictionary={}
+var lines:Array=[]
+var line_base:=0
+var line:=-1
+var stroke_segments:=0
 const MAX_EDGES=8192
 const MAX_WORK=2000000
 var styles:Array=[]
 var rgba:=false
 var extended:=false
+var shape4:=false
 var nonzero:=false
 var fill_bits:=0
 var line_bits:=0
@@ -23,6 +30,48 @@ func _color()->Color:
 	var b:=bits(8)
 	return Color8(r,g,b,bits(8) if rgba else 255)
 
+func _paint()->Dictionary:
+	var kind:=bits(8)
+	var style:={"kind":kind,"edges":[],"color":Color.WHITE}
+	if kind==0:
+		style.color=_color()
+	elif kind in [16,18,19]:
+		var m:=matrix(bit>>3,limit>>3)
+		_align()
+		var t:=Transform2D(Vector2(m[0],m[1]),Vector2(m[2],m[3]),Vector2(m[4],m[5]))
+		if absf(t.determinant())<1e-13:return {}
+		style.inverse=t.affine_inverse()
+		style.spread=bits(2)
+		if style.spread==3 or bits(2)!=0:return {}
+		var n:=bits(4)
+		if n==0:return {}
+		var colors:=PackedColorArray()
+		var stops:=PackedFloat32Array()
+		for j in n:
+			var at:=bits(8)/255.0
+			if j>0 and at<stops[j-1]:return {}
+			stops.append(at)
+			colors.append(_color())
+		if kind==19:
+			var fraction:=bits(8)
+			style.focal=(bits(8,true)*256+fraction)/256.0
+			if absf(style.focal)>=1.0:return {}
+		style.stops=stops
+		style.colors=colors
+	elif kind in [64,65,66,67]:
+		var id:=bits(8)
+		id+=bits(8)*256
+		var m:=matrix(bit>>3,limit>>3)
+		_align()
+		var t:=Transform2D(Vector2(m[0],m[1])/20,Vector2(m[2],m[3])/20,Vector2(m[4],m[5]))
+		if id==65535:style.skip=true
+		elif not bitmaps.has(id) or absf(t.determinant())<1e-13:return {}
+		else:
+			style.inverse=t.affine_inverse()
+			style.bitmap=bitmaps[id]
+	else:return {}
+	return style
+
 func _styles()->bool:
 	_align()
 	base=styles.size()
@@ -30,38 +79,27 @@ func _styles()->bool:
 	if extended and count==255:
 		var lo:=bits(8)
 		count=lo+256*bits(8)
-	if styles.size()+count>256:return false
+	if styles.size()+count>1024:return false
 	for i in count:
-		var kind:=bits(8)
-		var style:={"kind":kind,"edges":[],"color":Color.WHITE}
-		if kind==0:
-			style.color=_color()
-		elif kind in [16,18,19]:
-			var m:=matrix(bit>>3,limit>>3)
-			_align()
-			var t:=Transform2D(Vector2(m[0],m[1]),Vector2(m[2],m[3]),Vector2(m[4],m[5]))
-			if is_zero_approx(t.determinant()):return false
-			style.inverse=t.affine_inverse()
-			style.spread=bits(2)
-			if style.spread==3 or bits(2)!=0:return false
-			var n:=bits(4)
-			if n==0:return false
-			var colors:=PackedColorArray()
-			var stops:=PackedFloat32Array()
-			for j in n:
-				var at:=bits(8)/255.0
-				if j>0 and at<stops[j-1]:return false
-				stops.append(at)
-				colors.append(_color())
-			if kind==19:
-				var fraction:=bits(8)
-				style.focal=(bits(8,true)*256+fraction)/256.0
-				if absf(style.focal)>=1.0:return false
-			style.stops=stops
-			style.colors=colors
-		else:return false
+		var style:=_paint()
+		if style.is_empty():return false
 		styles.append(style)
-	if bits(8)!=0:return false
+	line_base=lines.size()
+	var strokes:=bits(8)
+	if strokes==255 and extended:
+		var low:=bits(8)
+		strokes=low+256*bits(8)
+	if line_base+strokes>256:return false
+	for i in strokes:
+		var width:=bits(8)
+		width+=bits(8)*256
+		var flags:=bits(16) if shape4 else 0
+		if width==0 or flags not in [0,2048]:return false
+		var paint:=_paint() if flags else {"kind":0,"color":_color()}
+		if paint.is_empty():return false
+		paint.width=width
+		paint.points=PackedVector2Array()
+		lines.append(paint)
 	fill_bits=bits(4)
 	line_bits=bits(4)
 	return not invalid
@@ -74,6 +112,23 @@ func _fill()->int:
 	return index
 
 func _edge(a:Vector2,b:Vector2,left:int,right:int):
+	if line>=0 and a!=b:
+		stroke_segments+=1
+		if stroke_segments>MAX_EDGES:
+			invalid=true
+			return
+		var stroke:Dictionary=lines[line]
+		var radius:float=stroke.width/40.0
+		var offset:=(b-a).normalized().orthogonal()*radius
+		var start:=a/20.0
+		var end:=b/20.0
+		var vertices:=PackedVector2Array([start+offset,start-offset,end-offset,start+offset,end-offset,end+offset])
+		for center in [start,end]:
+			for k in 12:
+				vertices.append(center)
+				vertices.append(center+Vector2.from_angle(k*TAU/12)*radius)
+				vertices.append(center+Vector2.from_angle((k+1)*TAU/12)*radius)
+		stroke.points.append_array(vertices)
 	if a.y==b.y or left==right:return
 	edge_count+=1
 	if edge_count>MAX_EDGES:
@@ -107,7 +162,10 @@ func _records()->bool:
 				pen=Vector2(bits(n,true),bits(n,true))
 			if flags&2:left=_fill()
 			if flags&4:right=_fill()
-			if flags&8 and bits(line_bits)!=0:return false
+			if flags&8:
+				var idx:=bits(line_bits)
+				line=line_base+idx-1 if idx else -1
+				if line>=lines.size():return false
 			if flags&16 and not _styles():return false
 			continue
 		var straight:=bits(1)
@@ -198,6 +256,10 @@ func compile(bytes:PackedByteArray,tag:int,pos:int,end:int)->Array:
 	styles.clear()
 	edge_count=0
 	work=0
+	lines.clear()
+	line=-1
+	stroke_segments=0
+	shape4=tag==83
 	extended=tag!=2
 	rgba=tag in [32,83]
 	nonzero=false
@@ -209,18 +271,54 @@ func compile(bytes:PackedByteArray,tag:int,pos:int,end:int)->Array:
 	if not _styles() or not _records():return []
 	return _meshes()
 
+# Keep painter order while batching adjacent solid fills into one draw.
+func _flush_solid(result:Array,points:PackedVector2Array,colors:PackedColorArray):
+	if points.is_empty():return
+	var arrays:=[]
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX]=points
+	arrays[Mesh.ARRAY_COLOR]=colors
+	var mesh:=ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
+	result.append([mesh,null,Color.WHITE])
+
 func _meshes()->Array:
 	var result:=[]
-	for style in styles:
-		var points:=_triangles(style.edges)
+	var solid:=PackedVector2Array()
+	var colors:=PackedColorArray()
+	for style in styles+lines:
+		if style.has("skip"):continue
+		var points:PackedVector2Array=style.points if style.has("points") else _triangles(style.edges)
 		if invalid:return []
 		if points.is_empty():continue
+		if style.kind==0 and styles.size()>8:
+			solid.append_array(points)
+			var segment:=PackedColorArray()
+			segment.resize(points.size())
+			segment.fill(style.color)
+			colors.append_array(segment)
+			continue
+		if not solid.is_empty():
+			_flush_solid(result,solid,colors)
+			solid=PackedVector2Array()
+			colors=PackedColorArray()
 		var arrays:=[]
 		arrays.resize(Mesh.ARRAY_MAX)
 		arrays[Mesh.ARRAY_VERTEX]=points
 		var mesh:=ArrayMesh.new()
 		var mat:ShaderMaterial
-		if style.kind!=0:
+		if style.has("bitmap"):
+			var uv:=PackedVector2Array()
+			var tex:Texture2D=style.bitmap
+			for point in points:uv.append((style.inverse*point)/tex.get_size())
+			arrays[Mesh.ARRAY_TEX_UV]=uv
+			mat=ShaderMaterial.new()
+			mat.shader=BITMAP
+			mat.set_shader_parameter("smooth_fill",style.kind<66)
+			mat.set_shader_parameter("tiled",style.kind in [64,66])
+			mat.set_shader_parameter("paint",tex)
+			mat.set_shader_parameter("pixel_paint",tex)
+		elif style.kind!=0:
 			var uv:=PackedVector2Array()
 			for p in points:uv.append((style.inverse*p)/819.2)
 			arrays[Mesh.ARRAY_TEX_UV]=uv
@@ -236,6 +334,7 @@ func _meshes()->Array:
 			mat.set_shader_parameter("colors",style.colors)
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
 		result.append([mesh,mat,style.color])
+	_flush_solid(result,solid,colors)
 	return result
 
 static func instantiate(parts:Array)->Node2D:

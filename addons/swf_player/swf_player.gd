@@ -8,6 +8,8 @@ signal animation_looped
 signal playback_error(message:String)
 
 const Movie=preload("movie.gd")
+## Opt in before loading a complex movie. Can consume substantial GPU memory.
+@export var large_effects:=false
 @export var loop:=true
 @export_range(0.1,4.0,0.1) var speed_scale:=1.0
 var current_frame:int:
@@ -35,6 +37,7 @@ func _error(message:String)->bool:
 ## Replaces the current movie only after decoding and drawing its first frame.
 func load_movie(path:String,replacements:Dictionary={})->bool:
 	var next:=Movie.new()
+	next.large_effects=large_effects
 	for id in replacements:
 		var entry:Variant=replacements[id]
 		if not id is int or not entry is Array or entry.size()!=2 or not entry[0] is Texture2D or not entry[1] is Rect2:
@@ -168,6 +171,41 @@ func set_symbol_texture(id:int,texture:Texture2D,rect:=Rect2())->bool:
 	_show_layers(list)
 	last_error=""
 	return true
+
+## Bake one static sprite on the GPU and use the snapshot for all placements.
+## Await during preparation, outside the playback loop. Restore with null.
+func bake_static_symbol(id:int)->bool:
+	if _movie==null or not is_inside_tree() or DisplayServer.get_name()=="headless":
+		return _error("Baking requires a loaded player in a graphical scene")
+	var source:=_movie
+	var original:=source.overrides.duplicate()
+	var parts:=source.static_list(id)
+	if not source.problem.is_empty():return _error(source.problem)
+	if parts.is_empty():return _error("Empty sprite")
+	var group:=source.effects.wrap(parts,{})
+	if group.is_empty():return _error("Static sprite exceeds render budget")
+	var rect:Rect2=group[0][4].rect
+	var view:=SubViewport.new()
+	view.disable_3d=true
+	view.transparent_bg=true
+	view.size=Vector2i(rect.size)
+	add_child(view)
+	view.canvas_transform=Transform2D(0,-rect.position)
+	view.render_target_update_mode=SubViewport.UPDATE_ONCE
+	Movie.Effects.sync(view,parts)
+	await RenderingServer.frame_post_draw
+	var image:=view.get_texture().get_image()
+	view.queue_free()
+	if source!=_movie or source.overrides!=original:return _error("Movie or overrides changed during bake")
+	if image==null or image.is_empty():return _error("Cannot read back sprite")
+	image.convert(Image.FORMAT_RGBA8)
+	var data:=image.get_data()
+	for i in range(0,data.size(),4):
+		var a:=data[i+3]
+		if a==0 or a==255:continue
+		for c in 3:data[i+c]=mini(255,roundi(data[i+c]*255.0/a))
+	image.set_data(image.get_width(),image.get_height(),false,Image.FORMAT_RGBA8,data)
+	return set_symbol_texture(id,ImageTexture.create_from_image(image),rect)
 
 func _show_layers(list:Array):
 	if not is_instance_valid(_canvas):
