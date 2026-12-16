@@ -11,6 +11,7 @@ const Effects=preload("effects.gd")
 var effects:=Effects.new()
 var large_effects:=false
 var overrides:={}
+var sheets:={}
 const Shape=preload("swf_vector.gd")
 const Morph=preload("swf_morph.gd")
 const BYTE_LIMIT=16*1024*1024
@@ -242,7 +243,7 @@ func _place(display:Dictionary,frame:int,pos:int,end:int,extended:bool)->bool:
 # A one-frame wrapper can still contain animated grandchildren. Do not
 # flatten those, or a blend that relies on the external backdrop.
 func _static_tree(id:int,seen:Dictionary,depth:int)->bool:
-	if depth>16 or overrides.has(id):return false
+	if depth>16 or overrides.has(id) or sheets.has(id):return false
 	if seen.has(id):return seen[id]
 	seen[id]=false
 	var clip:Variant=_symbols[id]
@@ -262,7 +263,7 @@ func static_list(id:int)->Array:
 func draw_list(index:int,phase:=0.0,paint_phase:=0.0)->Array:
 	return _draw(frames,index,phase,paint_phase)
 
-func _draw(timeline:Array,index:int,phase:=0.0,paint_phase:=0.0)->Array:
+func _draw(timeline:Array,index:int,phase:=0.0,paint_phase:=0.0,parents:Array=[])->Array:
 	_phase=phase
 	_paint_phase=paint_phase
 	var list:=[]
@@ -273,7 +274,7 @@ func _draw(timeline:Array,index:int,phase:=0.0,paint_phase:=0.0)->Array:
 	_visits=0
 	_parts=0
 	problem=""
-	_flatten(timeline,index,Transform2D.IDENTITY,Color.WHITE,[],list)
+	_flatten(timeline,index,Transform2D.IDENTITY,Color.WHITE,parents,list)
 	if problem.is_empty():problem=effects.problem
 	return list
 
@@ -341,6 +342,13 @@ func _emit(rows:Array,age:int,f:int,item:Array,t:Transform2D,tint:Color,stack:Ar
 	if overrides.has(id):
 		var patch:Array=overrides[id]
 		list.append([patch[0],null,color,local,patch[1]])
+		return
+	if sheets.has(id):
+		var sheet:Array=sheets[id]
+		var age_in_clip:int=(age if rows.size()==1 else f)-item[3]
+		var tick:=posmod(age_in_clip,symbol.size())*int(sheet[0])+floori(_phase*sheet[0])
+		var mesh:Variant=sheet[1][tick]
+		if mesh!=null:list.append([mesh,null,color,local,sheet[2]])
 		return
 	if symbol is Array:
 		if stack.has(id):

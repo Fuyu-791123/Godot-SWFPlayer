@@ -7,6 +7,7 @@ signal animation_finished
 signal animation_looped
 signal playback_error(message:String)
 
+const Sheet=preload("sprite_sheet.gd")
 const Prepared=preload("prepared_movie.gd")
 const PassPool=preload("pass_pool.gd")
 var _pool:PassPool
@@ -214,6 +215,32 @@ func set_symbol_texture(id:int,texture:Texture2D,rect:=Rect2())->bool:
 	var list:=_movie.draw_list(_current-1,_phase,_paint_phase)
 	if not _movie.problem.is_empty():
 		_movie.overrides=previous
+		return _error(_movie.problem)
+	_show_layers(list)
+	last_error=""
+	return true
+
+## Install a trusted sheet for every occurrence, or pass null to resume live drawing.
+func set_symbol_sheet(id:int,sheet:Sheet)->bool:
+	if _movie==null or not _movie._symbols.get(id) is Array:return _error("Expected a sprite")
+	var previous:=_movie.sheets.duplicate()
+	if sheet==null:_movie.sheets.erase(id)
+	else:
+		if sheet.character!=id or sheet.texture==null or not sheet.samples in [1,2,4] or sheet.frames.size()!=_movie._symbols[id].size()*sheet.samples:
+			return _error("Sheet does not match this sprite")
+		var size:=sheet.texture.get_size()
+		var meshes:=[]
+		for cell in sheet.frames:
+			if cell.is_empty():
+				meshes.append(null)
+				continue
+			var r:=Rect2(cell[0])
+			if not r.has_area() or not Rect2(Vector2.ZERO,size).encloses(r):return _error("Invalid region")
+			meshes.append(Movie.Effects.quad(Rect2(cell[1],r.size),Rect2(r.position/size,r.size/size)))
+		_movie.sheets[id]=[sheet.samples,meshes,sheet.texture]
+	var list:=_movie.draw_list(_current-1,_phase,_paint_phase)
+	if not _movie.problem.is_empty():
+		_movie.sheets=previous
 		return _error(_movie.problem)
 	_show_layers(list)
 	last_error=""

@@ -1,5 +1,7 @@
 # 实时滤镜、补帧与预编译
 
+[混合渲染 · Animated sprite sheets](SHEETS.md)
+
 This experimental Godot 4 player can pool nested effect passes, sample intermediate poses and load trusted, precompiled resources. It does not run ActionScript or AIR applications.
 
 ## 先选一段最复杂的动画

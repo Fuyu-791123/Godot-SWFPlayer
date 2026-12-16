@@ -1,5 +1,7 @@
 # SWFPlayer · Godot 4 原生矢量动画实验
 
+[混合渲染 · Animated sprite sheets](SHEETS.md)
+
 [滤镜画布复用、时间轴补帧、预编译与测试 · Performance guide](PERFORMANCE.md)
 
 A GDScript Node2D for playing a subset of SWF vector animations in Godot 4. Open project.godot and press F5. Includes two original demos and two rendering test movies. Tested on Windows with Godot 4.7.2. Use trusted files only.

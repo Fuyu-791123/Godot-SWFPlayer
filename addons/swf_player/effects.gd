@@ -9,12 +9,14 @@ var pixels:=0
 var passes:=0
 var problem:=""
 
-static func quad(rect:Rect2)->ArrayMesh:
+static func quad(rect:Rect2,region:=Rect2(0,0,1,1))->ArrayMesh:
 	var arrays:=[]
 	arrays.resize(Mesh.ARRAY_MAX)
 	var uv:=PackedVector2Array([Vector2.ZERO,Vector2.RIGHT,Vector2.ONE,Vector2.ZERO,Vector2.ONE,Vector2.DOWN])
 	var vertices:=PackedVector2Array()
-	for p in uv:vertices.append(rect.position+p*rect.size)
+	for i in uv.size():
+		vertices.append(rect.position+uv[i]*rect.size)
+		uv[i]=region.position+uv[i]*region.size
 	arrays[Mesh.ARRAY_VERTEX]=vertices
 	arrays[Mesh.ARRAY_TEX_UV]=uv
 	var mesh:=ArrayMesh.new()
