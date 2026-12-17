@@ -17,6 +17,8 @@ const Morph=preload("swf_morph.gd")
 const BYTE_LIMIT=16*1024*1024
 const POSE_LIMIT=96
 var fps:=0.0
+var action_script_3:=false
+var timeline_format_known:=true
 var stage:=Rect2()
 var frames:Array=[]
 var labels:Dictionary={}
@@ -105,6 +107,7 @@ func _timeline(pos:int,end:int,count:int,rows:Array,root:bool)->bool:
 				if not root or size<4:return _fail("Invalid definition")
 				var id:=raw.decode_u16(pos)
 				if id==0 or images.has(id) or _symbols.has(id):return _fail("Duplicate or invalid character")
+				if tag==39 and timeline_format_known and overrides.has(id):return _fail("Sprite overrides hide independent timelines")
 				if overrides.has(id):
 					_symbols[id]={"parts":[]}
 				elif tag==39:
@@ -136,7 +139,9 @@ func _timeline(pos:int,end:int,count:int,rows:Array,root:bool)->bool:
 					labels[label]=rows.size()+1
 			12,59,72,82:
 				return _fail("ActionScript tag %d requires a script runtime. For AIR check the application descriptor and dependencies."%tag)
-			9,41,64,65,69,77,86:pass
+			69:
+				if root and size>=4:action_script_3=bool(raw[pos]&8)
+			9,41,64,65,77,86:pass
 			_:return _fail("Unsupported SWF tag %d"%tag)
 		pos=stop
 	return _fail("Missing End tag")
@@ -152,6 +157,19 @@ func _place(display:Dictionary,frame:int,pos:int,end:int,extended:bool)->bool:
 	if depth==0 or (flags&1 and not display.has(depth)):return _fail("Missing placement depth")
 	# Index, local matrix, ratio, birth frame, multiplicative RGBA, depth, clip end, filters, additive RGBA, blend mode.
 	var item:Array=display[depth].duplicate() if flags&1 else [0,Transform2D.IDENTITY,0,frame,Color.WHITE,depth,0,[],Vector4.ZERO,1]
+	# Append operation, changed fields and update frame only for live clocks or compilation.
+	if timeline_format_known:
+		var operation:int=flags&3
+		var touched:int=(flags&0x7c)|((more&3)<<8)
+		if item.size()==10:
+			item.append_array([operation,touched,frame])
+		else:
+			if item[12]==frame:
+				touched|=int(item[11])
+				if operation==1:operation=item[10]
+			item[10]=operation
+			item[11]=touched
+			item[12]=frame
 	if flags&2:
 		if pos+2>end:return _fail("Missing character")
 		item[0]=raw.decode_u16(pos)
@@ -260,10 +278,20 @@ func static_list(id:int)->Array:
 		return []
 	return _draw(_symbols[id],0)
 
-func draw_list(index:int,phase:=0.0,paint_phase:=0.0)->Array:
-	return _draw(frames,index,phase,paint_phase)
+## Atlases with animated descendant timelines cannot represent an independent phase vector.
+func can_bake_life(id:int)->bool:
+	var clip:Variant=_symbols.get(id)
+	if not clip is Array:return false
+	for row in clip:
+		for item in row:
+			var sub:Variant=_symbols.get(item[0])
+			if sub is Array and not _static_tree(item[0],{},0):return false
+	return true
 
-func _draw(timeline:Array,index:int,phase:=0.0,paint_phase:=0.0,parents:Array=[])->Array:
+func draw_list(index:int,phase:=0.0,paint_phase:=0.0,life:Dictionary={})->Array:
+	return _draw(frames,index,phase,paint_phase,[],life)
+
+func _draw(timeline:Array,index:int,phase:=0.0,paint_phase:=0.0,parents:Array=[],life:Dictionary={})->Array:
 	_phase=phase
 	_paint_phase=paint_phase
 	var list:=[]
@@ -274,17 +302,24 @@ func _draw(timeline:Array,index:int,phase:=0.0,paint_phase:=0.0,parents:Array=[]
 	_visits=0
 	_parts=0
 	problem=""
-	_flatten(timeline,index,Transform2D.IDENTITY,Color.WHITE,parents,list)
+	_flatten(timeline,index,Transform2D.IDENTITY,Color.WHITE,parents,list,life)
 	if problem.is_empty():problem=effects.problem
 	return list
 
-func _flatten(rows:Array,age:int,t:Transform2D,tint:Color,stack:Array,list:Array):
-	var f:=age%rows.size()
+func _flatten(rows:Array,age:int,t:Transform2D,tint:Color,stack:Array,list:Array,life:Dictionary={}):
+	var f:int=life.index if not life.is_empty() else age%rows.size()
 	var masks:=[]
 	var items:Array=rows[f]
 	if _phase>0 and rows.size()>1 and (f+1<rows.size() or not stack.is_empty()):
 		items=FrameTween.row(items,rows[(f+1)%rows.size()],_phase,_paint_phase)
-	for item in items:
+	for original in items:
+		var item:Array=original
+		var active:Dictionary=life.kids.get(original[5],{}) if not life.is_empty() else {}
+		if not active.is_empty():
+			item=active.row
+			if _phase>0 and original[0]==item[0] and original[3]==item[3]:
+				# Keep normal sampling where the recorded pose belongs to the same live instance.
+				item=original
 		while not masks.is_empty() and masks.back()[0]<item[5]:masks.pop_back()
 		var parts:=[]
 		# Apply group opacity once after compositing a filtered sprite.
@@ -297,7 +332,7 @@ func _flatten(rows:Array,age:int,t:Transform2D,tint:Color,stack:Array,list:Array
 			paint.a=1.0
 			item[4]=paint
 		var adjusted:bool=item[8]!=Vector4.ZERO
-		_emit(rows,age,f,item,t,Color.WHITE if adjusted else tint,stack,parts)
+		_emit(rows,age,f,item,t,Color.WHITE if adjusted else tint,stack,parts,life)
 		if adjusted:
 			var rows4:=PackedVector4Array()
 			for c in 4:
@@ -330,7 +365,7 @@ func _flatten(rows:Array,age:int,t:Transform2D,tint:Color,stack:Array,list:Array
 			problem=effects.problem if not effects.problem.is_empty() else "Display list limit"
 			return
 
-func _emit(rows:Array,age:int,f:int,item:Array,t:Transform2D,tint:Color,stack:Array,list:Array):
+func _emit(rows:Array,age:int,f:int,item:Array,t:Transform2D,tint:Color,stack:Array,list:Array,life:Dictionary={}):
 	_visits+=1
 	if _visits>4096 or stack.size()>16:
 		problem="Display list limit"
@@ -343,9 +378,10 @@ func _emit(rows:Array,age:int,f:int,item:Array,t:Transform2D,tint:Color,stack:Ar
 		var patch:Array=overrides[id]
 		list.append([patch[0],null,color,local,patch[1]])
 		return
+	var child_life:Dictionary=life.kids.get(item[5],{}) if not life.is_empty() else {}
 	if sheets.has(id):
 		var sheet:Array=sheets[id]
-		var age_in_clip:int=(age if rows.size()==1 else f)-item[3]
+		var age_in_clip:int=child_life.age if not child_life.is_empty() else (age if rows.size()==1 else f)-item[3]
 		var tick:=posmod(age_in_clip,symbol.size())*int(sheet[0])+floori(_phase*sheet[0])
 		var mesh:Variant=sheet[1][tick]
 		if mesh!=null:list.append([mesh,null,color,local,sheet[2]])
@@ -354,7 +390,7 @@ func _emit(rows:Array,age:int,f:int,item:Array,t:Transform2D,tint:Color,stack:Ar
 		if stack.has(id):
 			problem="Recursive sprite"
 			return
-		_flatten(symbol,(age if rows.size()==1 else f)-item[3],local,color,stack+[id],list)
+		_flatten(symbol,(age if rows.size()==1 else f)-item[3],local,color,stack+[id],list,child_life)
 		return
 	var parts:Array
 	if symbol is Dictionary:parts=symbol.parts

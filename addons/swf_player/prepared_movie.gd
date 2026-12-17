@@ -2,6 +2,7 @@ extends Resource
 ## Trusted project asset. Rebuild after changing the SWF, player or Godot.
 const Movie=preload("movie.gd")
 @export_storage var version:int
+@export_storage var action_script_3:=false
 @export_storage var fps:float
 @export_storage var stage:Rect2
 @export_storage var frames:Array
@@ -14,8 +15,9 @@ func compile_file(path:String)->Error:
 	if not movie.read_file(path):
 		push_error(movie.problem)
 		return ERR_FILE_UNRECOGNIZED
-	version=2
+	version=4
 	fps=movie.fps
+	action_script_3=movie.action_script_3
 	stage=movie.stage
 	frames=movie.frames
 	labels=movie.labels
@@ -26,10 +28,12 @@ func compile_file(path:String)->Error:
 
 func instantiate_movie()->Movie:
 	var movie:=Movie.new()
-	if version!=2 or frames.is_empty() or fps<=0:
+	if version not in [2,3,4] or frames.is_empty() or fps<=0:
 		movie.problem="Rebuild the prepared movie"
 		return movie
 	movie.fps=fps
+	movie.action_script_3=action_script_3
+	movie.timeline_format_known=version>=4
 	movie.stage=stage
 	movie.frames=frames
 	movie.labels=labels

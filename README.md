@@ -46,6 +46,10 @@ func _ready():
 
 帧号从 1 起。越界与未知标签会返回 false 并发出 playback_error。支持 loop、speed_scale、current_frame、total_frames、frame_rate、stage_rect。另有 movie_loaded、frame_changed、animation_looped、animation_finished 信号。一次前进多帧时只通知最终帧，跨多圈仅通知一次。手动推进可先 set_process(false)，再调用 advance(seconds)。
 
+## 子动画在父级循环时漏帧？
+
+如果单帧舞台里的元件不动，或两帧舞台里的三帧动画一直只播前两帧，可以在加载前设置 `player.keep_live_sprite_phase_on_wrap = true`。该实验选项默认关闭，适用于无脚本、未声明 AS3 的动画。详见[实例计时、预编译兼容性和复现步骤](TIMELINE.md)。
+
 ## 适用范围
 
 - 受控的 FWS 和 CWS 文件，最大 16 MiB。读取根时间轴、帧标签、PlaceObject2、部分 PlaceObject3、RemoveObject2、DefineSprite 嵌套和乘法颜色变换。子时间轴按父帧采样，不模拟独立脚本时钟。

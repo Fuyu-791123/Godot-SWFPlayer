@@ -22,6 +22,10 @@ const Movie=preload("movie.gd")
 ## Opt in before loading a complex movie. Can consume substantial GPU memory.
 @export var large_effects:=false
 @export var loop:=true
+## Experimental independent child clocks for looping AVM1 animations. Read at load time.
+@export var keep_live_sprite_phase_on_wrap:=false
+const TimelineLife=preload("timeline_life.gd")
+var _live:TimelineLife
 @export_range(0.1,4.0,0.1) var speed_scale:=1.0
 var current_frame:int:
 	get:return _current
@@ -49,6 +53,7 @@ func _error(message:String)->bool:
 func load_movie(path:String,replacements:Dictionary={})->bool:
 	var next:=Movie.new()
 	next.large_effects=large_effects
+	next.timeline_format_known=keep_live_sprite_phase_on_wrap
 	for id in replacements:
 		var entry:Variant=replacements[id]
 		if not id is int or not entry is Array or entry.size()!=2 or not entry[0] is Texture2D or not entry[1] is Rect2:
@@ -68,10 +73,17 @@ func load_prepared(asset:Prepared)->bool:
 	return _install(next)
 
 func _install(next:Movie)->bool:
-	var list:=next.draw_list(0)
+	var life:TimelineLife
+	if keep_live_sprite_phase_on_wrap:
+		if not next.timeline_format_known or next.action_script_3:
+			return _error("Independent clocks require a non-AS3 SWF or a rebuilt v4 prepared movie")
+		life=TimelineLife.new()
+		if not life.seed(next,0):return _error(life.problem)
+	var list:=next.draw_list(0,0.,0.,life.root if life!=null else {})
 	if not next.problem.is_empty():return _error(next.problem)
 	_release_pool()
 	_movie=next
+	_live=life
 	_start=1
 	_end=total_frames
 	_fraction=0
@@ -96,6 +108,7 @@ func _release_pool():
 func unload_movie():
 	_release_pool()
 	_movie=null
+	_live=null
 	_playing=false
 	_current=0
 	_end=0
@@ -146,15 +159,20 @@ func goto_sample(frame:int,phase:float)->bool:
 
 func _seek(frame:int,resume:bool,first:int,last:int,phase:=0.0)->bool:
 	if frame<1 or frame>total_frames:return _error("Frame out of range: %d"%frame)
-	if frame==last:phase=0
+	if frame==last and not (_live!=null and first==last and loop):phase=0
 	var paint_phase:=floorf(phase*2)/2 if half_rate_paint else phase
-	var list:=_movie.draw_list(frame-1,phase,paint_phase)
+	var life:TimelineLife
+	if _live!=null:
+		life=TimelineLife.new()
+		if not life.seed(_movie,frame-1):return _error(life.problem)
+	var list:=_movie.draw_list(frame-1,phase,paint_phase,life.root if life!=null else {})
 	if not _movie.problem.is_empty():return _error(_movie.problem)
 	last_error=""
 	_start=first
 	_end=last
 	_playing=resume
 	_fraction=phase
+	_live=life
 	_phase=phase
 	_paint_phase=paint_phase
 	_show_layers(list)
@@ -171,7 +189,7 @@ func advance(seconds:float):
 	if not _playing or seconds<=0 or speed_scale<=0 or not is_finite(seconds*speed_scale):return
 	var time:=_fraction+seconds*frame_rate*speed_scale
 	var steps:=floori(time+0.00000001)
-	_fraction=maxf(0,time-steps)
+	var fraction:=maxf(0,time-steps)
 	var target:=_current+steps
 	var wrapped:=target>_end
 	var finished:=wrapped and not loop
@@ -179,13 +197,22 @@ func advance(seconds:float):
 		if finished:target=_end
 		else:target=_start+posmod(target-_start,_end-_start+1)
 	var changed:=_current!=target
+	var child_clock:=(_live!=null and _start==_end and loop)
+	var prior:Dictionary=_live.root if _live!=null else {}
+	if _live!=null and steps>0:
+		if not _live.advance(steps,_start-1,_end-1,loop):
+			pause()
+			_error(_live.problem)
+			return
+	# A one-frame timeline wraps every tick. Its children can still age.
 	var count:=samples_per_frame if samples_per_frame in [2,4] else 1
-	var phase:=floorf((_fraction+1e-8)*count)/count if target<_end else 0.0
+	var phase:=floorf((fraction+1e-8)*count)/count if target<_end or child_clock else 0.0
 	phase=minf(phase,1.0-1.0/count)
 	var paint_phase:=floorf(phase*2)/2 if half_rate_paint else phase
-	if changed or phase!=_phase or paint_phase!=_paint_phase:
-		var list:=_movie.draw_list(target-1,phase,paint_phase)
+	if changed or phase!=_phase or paint_phase!=_paint_phase or (_live!=null and steps>0):
+		var list:=_movie.draw_list(target-1,phase,paint_phase,_live.root if _live!=null else {})
 		if not _movie.problem.is_empty():
+			if _live!=null:_live.root=prior
 			pause()
 			_error(_movie.problem)
 			return
@@ -193,6 +220,7 @@ func advance(seconds:float):
 		_phase=phase
 		_paint_phase=paint_phase
 		_current=target
+	_fraction=fraction
 	if finished:
 		_playing=false
 		_fraction=1.0
@@ -204,6 +232,8 @@ func advance(seconds:float):
 ## Pass null to restore the original. Rect is in symbol-local pixels.
 func set_symbol_texture(id:int,texture:Texture2D,rect:=Rect2())->bool:
 	if _movie==null or not _movie._symbols.has(id):return _error("Unknown character %d"%id)
+	if _live!=null and _movie._symbols[id] is Array:
+		return _error("Animated-subtree replacement is outside this clock experiment")
 	if texture==null and _movie._symbols[id] is Dictionary and _movie._symbols[id].parts.is_empty():
 		return _error("Reload without the initial replacement to decode this symbol")
 	var previous:=_movie.overrides.duplicate()
@@ -212,7 +242,7 @@ func set_symbol_texture(id:int,texture:Texture2D,rect:=Rect2())->bool:
 		if rect==Rect2():rect.size=texture.get_size()
 		if not rect.is_finite() or not rect.has_area():return _error("Invalid symbol rectangle")
 		_movie.overrides[id]=[Movie.Effects.quad(rect),texture]
-	var list:=_movie.draw_list(_current-1,_phase,_paint_phase)
+	var list:=_movie.draw_list(_current-1,_phase,_paint_phase,_live.root if _live!=null else {})
 	if not _movie.problem.is_empty():
 		_movie.overrides=previous
 		return _error(_movie.problem)
@@ -223,6 +253,8 @@ func set_symbol_texture(id:int,texture:Texture2D,rect:=Rect2())->bool:
 ## Install a trusted sheet for every occurrence, or pass null to resume live drawing.
 func set_symbol_sheet(id:int,sheet:Sheet)->bool:
 	if _movie==null or not _movie._symbols.get(id) is Array:return _error("Expected a sprite")
+	if _live!=null and sheet!=null and not _movie.can_bake_life(id):
+		return _error("Atlas hides independent descendant timelines")
 	var previous:=_movie.sheets.duplicate()
 	if sheet==null:_movie.sheets.erase(id)
 	else:
@@ -238,7 +270,7 @@ func set_symbol_sheet(id:int,sheet:Sheet)->bool:
 			if not r.has_area() or not Rect2(Vector2.ZERO,size).encloses(r):return _error("Invalid region")
 			meshes.append(Movie.Effects.quad(Rect2(cell[1],r.size),Rect2(r.position/size,r.size/size)))
 		_movie.sheets[id]=[sheet.samples,meshes,sheet.texture]
-	var list:=_movie.draw_list(_current-1,_phase,_paint_phase)
+	var list:=_movie.draw_list(_current-1,_phase,_paint_phase,_live.root if _live!=null else {})
 	if not _movie.problem.is_empty():
 		_movie.sheets=previous
 		return _error(_movie.problem)
